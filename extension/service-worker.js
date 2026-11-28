@@ -103,6 +103,51 @@ function getTimer() {
   return enqueue(async () => readTimer(await load()));
 }
 
+async function hasOpenPopup() {
+  try {
+    const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['POPUP'] });
+    return Array.isArray(contexts) && contexts.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveFocusedWindow(windowId) {
+  if (windowId !== null) return windowId;
+  if (!(await hasOpenPopup())) return null;
+  try {
+    const last = await chrome.windows.getLastFocused();
+    return last?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function applyWindowFocus(windowId, now = Date.now()) {
+  let tab;
+  if (windowId !== null) {
+    try {
+      [tab] = await chrome.tabs.query({ windowId, active: true });
+    } catch {
+      // The window may have closed before the query ran.
+    }
+  }
+  if (tab?.id === undefined) {
+    return applyEvent({ type: 'FOCUS', windowId, now });
+  }
+  return applyEvent({
+    type: 'SEED',
+    windowId,
+    tabs: [{
+      tabId: tab.id,
+      windowId,
+      videoId: normalizeVideoId(tab.url),
+      active: true,
+    }],
+    now,
+  });
+}
+
 function returnToStudy() {
   return enqueue(async () => {
     const state = await load();
@@ -123,14 +168,27 @@ function returnToStudy() {
       return { ok: false, reason: 'closed', target: choice };
     }
 
+    const update = { active: true };
+    if (normalizeVideoId(tab.url) !== choice.videoId) update.url = choice.url;
+    const activeTab = await chrome.tabs.update(tab.id, update);
+    let focusedWindow;
     try {
-      await chrome.windows.update(tab.windowId, { focused: true });
+      focusedWindow = await chrome.windows.update(tab.windowId, { focused: true });
     } catch {
       // The tab may live in a window that is already being closed.
     }
-    const update = { active: true };
-    if (normalizeVideoId(tab.url) !== choice.videoId) update.url = choice.url;
-    await chrome.tabs.update(tab.id, update);
+    if (focusedWindow && (focusedWindow.focused || await hasOpenPopup()) && activeTab?.active) {
+      await applyEvent({
+        type: 'SEED',
+        windowId: focusedWindow.id,
+        tabs: [{
+          tabId: activeTab.id,
+          windowId: activeTab.windowId,
+          videoId: normalizeVideoId(activeTab.url),
+          active: true,
+        }],
+      });
+    }
     return { ok: true, target: choice };
   });
 }
@@ -174,33 +232,27 @@ chrome.runtime.onInstalled.addListener(async () => {
   ));
 });
 
-chrome.windows.onFocusChanged.addListener((windowId) => {
-  const now = Date.now();
-  const focusedWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
-  return enqueue(async () => {
-    let tab;
-    if (focusedWindowId !== null) {
+chrome.runtime.onConnect?.addListener((port) => {
+  if (port.name !== 'popup') return;
+  port.onDisconnect.addListener(() => {
+    const now = Date.now();
+    enqueue(async () => {
+      let lastFocused = null;
       try {
-        [tab] = await chrome.tabs.query({ windowId: focusedWindowId, active: true });
+        lastFocused = await chrome.windows.getLastFocused();
       } catch {
-        // The window may have closed before the query ran.
+        // All browser windows may be closed.
       }
-    }
-    if (tab?.id === undefined) {
-      return applyEvent({ type: 'FOCUS', windowId: focusedWindowId, now });
-    }
-    return applyEvent({
-      type: 'SEED',
-      windowId: focusedWindowId,
-      tabs: [{
-        tabId: tab.id,
-        windowId: focusedWindowId,
-        videoId: normalizeVideoId(tab.url),
-        active: true,
-      }],
-      now,
+      const windowId = await resolveFocusedWindow(lastFocused?.focused ? lastFocused.id : null);
+      return applyWindowFocus(windowId, now);
     });
   });
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  const now = Date.now();
+  const rawWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
+  return enqueue(async () => applyWindowFocus(await resolveFocusedWindow(rawWindowId), now));
 });
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
@@ -277,7 +329,7 @@ if (!bootstrapped) {
     }
     await applyEvent({
       type: 'SEED',
-      windowId: lastFocused && lastFocused.focused ? lastFocused.id : null,
+      windowId: await resolveFocusedWindow(lastFocused && lastFocused.focused ? lastFocused.id : null),
       tabs: tabs.map((tab) => ({
         tabId: tab.id,
         windowId: tab.windowId,

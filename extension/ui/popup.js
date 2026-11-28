@@ -1,4 +1,4 @@
-import { TIMER_ENABLED_KEY, formatDuration, readDurations } from '../lib/timer.js';
+import { TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readDurations } from '../lib/timer.js';
 
 const app = document.getElementById('app');
 const announcer = document.getElementById('announcer');
@@ -276,6 +276,11 @@ floatingEnabled.addEventListener('change', async () => {
     await loadFloatingSetting();
     announce('Could not save the floating timer setting.');
   }
+});
+
+const popupPort = chrome.runtime.connect?.({ name: 'popup' });
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && TIMER_CHANGE_KEY in changes) refresh();
 });
 
 loadFloatingSetting();
