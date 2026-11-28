@@ -1,14 +1,14 @@
 :root {
-  color-scheme: light;
-  --foreground: #17231d;
-  --primary: #245841;
-  --primary-foreground: #ffffff;
-  --surface: #f6f9f4;
-  --border: #dce5dc;
-  --meter: #e5efe6;
-  --away: #f7e9d6;
-  --away-foreground: #563817;
-  --muted-opacity: 0.78;
+  color-scheme: dark;
+  --foreground: #eef4ef;
+  --muted: #b8c8c9;
+  --primary: #9cf3ac;
+  --primary-foreground: #102519;
+  --surface: #172126;
+  --panel: #202c32;
+  --border: #536a73;
+  --away: #ffd17d;
+  --mono: 'Courier New', monospace;
 }
 
 * { box-sizing: border-box; }
@@ -28,8 +28,8 @@ button {
   font: inherit;
 }
 
-button:focus-visible {
-  outline: 2px solid #3276eb;
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
 
@@ -41,25 +41,84 @@ button:disabled {
 header {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 14px 16px 0;
+  gap: 10px;
+  padding: 16px;
 }
 
 .mark {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-radius: 9px;
-  font-size: 19px;
+  width: 28px;
+  height: 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 2px 2px #0e1519;
+}
+
+.mark::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--primary);
+  background: linear-gradient(var(--primary), var(--primary)) 4px 1px / 2px 5px no-repeat;
+  box-sizing: border-box;
 }
 
 h1 {
-  font-size: 16px;
+  font: bold 20px var(--mono);
+  text-transform: uppercase;
   margin: 0;
 }
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.setting small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.setting input {
+  appearance: none;
+  flex: 0 0 36px;
+  height: 20px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.setting input::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  background: var(--muted);
+}
+
+.setting input:checked {
+  border-color: var(--primary);
+}
+
+.setting input:checked::before {
+  margin-left: auto;
+  background: var(--primary);
+}
+
+.setting input:disabled { opacity: 0.5; }
 
 main {
   padding: 0 16px 16px;
@@ -68,38 +127,47 @@ main {
 .hint {
   font-size: 12px;
   line-height: 1.5;
-  opacity: var(--muted-opacity);
+  color: var(--muted);
   margin: 12px 0 0;
 }
 
 .meter {
+  --accent: var(--primary);
   margin: 14px 0 0;
-  background: var(--meter);
-  border-radius: 12px;
-  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  padding: 12px;
 }
 
 .meter.away {
-  background: var(--away);
-  color: var(--away-foreground);
+  --accent: var(--away);
 }
 
 .caption {
-  font-size: 12px;
-  font-weight: 650;
+  color: var(--accent);
+  font: bold 12px var(--mono);
+  text-transform: uppercase;
+}
+
+.clocks {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin-top: 9px;
+  border-top: 1px solid var(--border);
+  padding-top: 9px;
 }
 
 .time {
-  font-size: 40px;
-  font-weight: 650;
-  letter-spacing: -0.06em;
-  line-height: 1.15;
+  color: var(--accent);
+  font: bold 28px/1.15 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
 .sub {
   font-size: 12px;
-  opacity: var(--muted-opacity);
+  color: var(--muted);
 }
 
 .videos {
@@ -110,7 +178,7 @@ main {
 
 .video {
   padding: 9px 0;
-  border-bottom: 1px solid #848b843f;
+  border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
   display: flex;
   gap: 8px;
@@ -136,30 +204,29 @@ main {
   display: block;
   margin-top: 2px;
   font-size: 11px;
-  opacity: var(--muted-opacity);
+  color: var(--muted);
 }
 
 .badge {
   display: inline-block;
   margin-left: 6px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 0;
   font-size: 10px;
   font-weight: 650;
-  background: #dfe9df;
-  opacity: 1;
+  background: #273e30;
+  color: var(--primary);
 }
 
 .badge.away {
-  background: #f2d9b6;
-  color: #563817;
+  background: #473624;
+  color: var(--away);
 }
 
 button.mini {
   border: 1px solid var(--border);
-  background: #ffffff;
+  background: var(--panel);
   color: inherit;
-  border-radius: 8px;
   padding: 5px 8px;
   font-size: 12px;
   white-space: nowrap;
@@ -168,7 +235,6 @@ button.mini {
 button.action {
   width: 100%;
   border: 0;
-  border-radius: 9px;
   margin-top: 13px;
   background: var(--primary);
   color: var(--primary-foreground);
@@ -189,9 +255,9 @@ button.secondary {
 .notice {
   margin: 10px 0 0;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--away);
-  color: var(--away-foreground);
+  border: 1px solid #826036;
+  background: #473624;
+  color: var(--away);
   font-size: 12px;
   line-height: 1.4;
 }

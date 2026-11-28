@@ -1,7 +1,8 @@
 // Browser adapter and single owner of the session in chrome.storage.session.
 // Every state change goes through one serialized queue. The model stays pure.
 
-import { createState, derive, hydrate, reduce } from './lib/model.js';
+import { createState, derive, hydrate, readTimer, reduce } from './lib/model.js';
+import { TIMER_CHANGE_KEY } from './lib/timer.js';
 import { canonicalUrl, normalizeVideoId } from './lib/youtube.js';
 
 const KEY = 'study-zone:session';
@@ -35,7 +36,15 @@ function dispatch(event) {
   return enqueue(async () => {
     const current = await load();
     const next = reduce(current, { ...event, now: nowOf(event) });
-    if (next !== current) await save(next);
+    if (next !== current) {
+      await save(next);
+      const before = readTimer(current);
+      const after = readTimer(next);
+      if (Object.keys(after).some((key) => before[key] !== after[key])) {
+        // Wake visible timers without exposing the session in storage.local.
+        await chrome.storage.local.set({ [TIMER_CHANGE_KEY]: crypto.randomUUID() });
+      }
+    }
     await syncBadge(next);
     return next;
   });
@@ -88,6 +97,10 @@ function getView() {
   });
 }
 
+function getTimer() {
+  return enqueue(async () => readTimer(await load()));
+}
+
 async function syncActiveTab(windowId, now) {
   if (windowId === null) return;
   const tabs = await chrome.tabs.query({ windowId, active: true });
@@ -134,8 +147,13 @@ function returnToStudy() {
   });
 }
 
-function handleMessage(message) {
-  if (!message || typeof message.type !== 'string') return Promise.resolve({ ok: false });
+function handleMessage(message, sender) {
+  if (!message || sender.id !== chrome.runtime.id) return Promise.resolve({ ok: false });
+  const extensionPage = sender.url?.startsWith(chrome.runtime.getURL(''));
+  const topFramePage = sender.tab && sender.frameId === 0 && /^https?:\/\//.test(sender.url);
+  if (message.type === 'GET_TIMER' && (extensionPage || topFramePage)) return getTimer();
+  if (!extensionPage) return Promise.resolve({ ok: false });
+
   switch (message.type) {
     case 'GET_VIEW':
       return getView();
@@ -152,8 +170,8 @@ function handleMessage(message) {
   }
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  handleMessage(message).then(sendResponse, (error) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  handleMessage(message, sender).then(sendResponse, (error) => {
     console.error('[study-zone] message failed', error);
     sendResponse({ ok: false });
   });

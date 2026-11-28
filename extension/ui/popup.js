@@ -1,7 +1,8 @@
-import { formatDuration } from '../lib/model.js';
+import { TIMER_ENABLED_KEY, formatDuration, readDurations } from '../lib/timer.js';
 
 const app = document.getElementById('app');
 const announcer = document.getElementById('announcer');
+const floatingEnabled = document.getElementById('floating-enabled');
 
 let view = null;
 let notice = '';
@@ -79,18 +80,20 @@ function renderVideos(list, className) {
 function renderMeter() {
   const away = view.status === 'running' && !view.onStudy;
   const meter = el('div', `meter${away ? ' away' : ''}`);
-  meter.append(
-    el('div', 'caption', away ? 'Away from study' : 'On a study video'),
-    el('div', 'time', '00:00')
-  );
-  meter.lastChild.id = 'current-time';
-  meter.lastChild.setAttribute('role', 'timer');
-  meter.lastChild.setAttribute('aria-live', 'off');
-  const total = el('div', 'sub', 'Total away · ');
-  const totalValue = el('strong', '', '00:00');
-  totalValue.id = 'total-time';
-  total.append(totalValue);
-  meter.append(total);
+  const status = el('div', 'caption', away ? 'Away from study' : 'On a study video');
+  const clocks = el('div', 'clocks');
+  const current = el('div', 'time', '00:00');
+  current.id = 'current-time';
+  current.setAttribute('role', 'timer');
+  current.setAttribute('aria-label', 'Current time away');
+  const total = el('div', 'time', '00:00');
+  total.id = 'total-time';
+  const nowGroup = el('div');
+  nowGroup.append(el('div', 'sub', 'Away now'), current);
+  const totalGroup = el('div');
+  totalGroup.append(el('div', 'sub', 'Total away'), total);
+  clocks.append(nowGroup, totalGroup);
+  meter.append(status, clocks);
   return meter;
 }
 
@@ -164,16 +167,9 @@ function updateClock() {
   const total = document.getElementById('total-time');
   if (!current || !total) return;
 
-  const awayMs =
-    view.status === 'running' && !view.onStudy && view.awaySince !== null
-      ? Math.max(0, Date.now() - view.awaySince)
-      : 0;
+  const { awayMs, totalMs } = readDurations(view, Date.now());
   current.textContent = formatDuration(awayMs);
-  total.textContent = formatDuration(view.settledMs + awayMs);
-  current.setAttribute(
-    'aria-label',
-    view.onStudy ? 'No time away right now' : `${formatDuration(awayMs)} away`
-  );
+  total.textContent = formatDuration(totalMs);
 }
 
 async function refresh() {
@@ -262,6 +258,27 @@ function toTarget(item) {
   return { tabId: item.tabId, videoId: item.videoId, title: item.title };
 }
 
+async function loadFloatingSetting() {
+  try {
+    const settings = await chrome.storage.local.get(TIMER_ENABLED_KEY);
+    floatingEnabled.checked = settings[TIMER_ENABLED_KEY] !== false;
+    floatingEnabled.disabled = false;
+  } catch {
+    announce('Could not load the floating timer setting.');
+  }
+}
+
+floatingEnabled.addEventListener('change', async () => {
+  const enabled = floatingEnabled.checked;
+  try {
+    await chrome.storage.local.set({ [TIMER_ENABLED_KEY]: enabled });
+  } catch {
+    await loadFloatingSetting();
+    announce('Could not save the floating timer setting.');
+  }
+});
+
+loadFloatingSetting();
 refresh();
 setInterval(updateClock, 250);
 setInterval(refresh, 1000);
