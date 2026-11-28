@@ -2,6 +2,9 @@
 // Time is supplied by the caller as `now` (epoch milliseconds).
 
 import { canonicalUrl, isValidVideoId } from './youtube.js';
+import { readDurations } from './timer.js';
+
+export { formatDuration } from './timer.js';
 
 export const STATE_VERSION = 1;
 export const MAX_TARGETS = 2;
@@ -279,15 +282,20 @@ export function reduce(state, event) {
   }
 }
 
+export function readTimer(state, active = onStudyTarget(state)) {
+  return {
+    status: state.status,
+    onStudy: active !== null,
+    awaySince: state.awaySince,
+    settledMs: state.settledMs,
+  };
+}
+
 /** Read-only view for the popup. Never mutates the session. */
 export function derive(state, now) {
-  const nowMs = finite(now) ?? 0;
   const active = onStudyTarget(state);
-  const onStudy = active !== null;
-  const awayMs =
-    state.status === 'running' && !onStudy && state.awaySince !== null
-      ? Math.max(0, nowMs - state.awaySince)
-      : 0;
+  const timer = readTimer(state, active);
+  const durations = readDurations(timer, finite(now) ?? 0);
 
   const targets = state.targets.map((target) => {
     const tab = state.tabs[target.tabId];
@@ -298,16 +306,9 @@ export function derive(state, now) {
   });
 
   return {
-    status: state.status,
-    onStudy,
-    awayMs,
-    totalMs: state.settledMs + awayMs,
+    status: timer.status,
+    onStudy: timer.onStudy,
+    ...durations,
     targets,
   };
-}
-
-export function formatDuration(ms) {
-  const seconds = Math.floor(Math.max(0, ms) / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }

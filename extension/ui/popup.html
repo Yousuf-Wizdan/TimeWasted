@@ -8,9 +8,17 @@
 </head>
 <body>
   <header>
-    <span class="mark" aria-hidden="true">◉</span>
+    <span class="mark" aria-hidden="true"></span>
     <h1>Study Zone</h1>
   </header>
+  <label class="setting">
+    <span>
+      <strong id="floating-label">Show floating timer</strong>
+      <small id="floating-help">On web pages during a session</small>
+    </span>
+    <input id="floating-enabled" type="checkbox" role="switch" aria-labelledby="floating-label"
+      aria-describedby="floating-help" disabled>
+  </label>
   <main id="app" aria-label="Study Zone session"></main>
   <p id="announcer" class="sr-only" role="status" aria-live="polite"></p>
   <script type="module" src="popup.js"></script>
