@@ -1,7 +1,13 @@
 (async () => {
+  if (globalThis.studyZoneTimerLoaded) return;
+  globalThis.studyZoneTimerLoaded = true;
+
   const {
     TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_CHANGE_KEY, formatDuration, readDurations,
   } = await import(chrome.runtime.getURL('lib/timer.js'));
+
+  // Reloading the extension can leave its old panel in an open document.
+  document.querySelector('study-zone-timer')?.remove();
 
   const margin = 12;
   let enabled = false;
@@ -28,7 +34,7 @@
       }
       * { box-sizing: border-box; }
       section {
-        --accent: #9cf3ac;
+        --accent: #ffd17d;
         width: min(164px, calc(100vw - 24px));
         padding: 3px;
         border: 2px solid #0e1519;
@@ -38,7 +44,6 @@
         font: 600 11px/1.2 'Courier New', monospace;
         font-variant-numeric: tabular-nums;
       }
-      section.away { --accent: #ffd17d; }
       button {
         display: flex;
         align-items: center;
@@ -98,6 +103,7 @@
     readout.className = 'readout';
     const caption = document.createElement('div');
     caption.className = 'caption';
+    caption.textContent = 'Away now';
     const current = document.createElement('div');
     current.className = 'time';
     current.setAttribute('role', 'timer');
@@ -116,7 +122,7 @@
     handle.addEventListener('lostpointercapture', cancelDrag);
     handle.addEventListener('keydown', moveWithKeys);
 
-    return { host, panel, caption, current, total };
+    return { host, current, total };
   }
 
   function validPosition(value) {
@@ -187,8 +193,6 @@
 
   function show() {
     hud ??= makeHud();
-    hud.panel.classList.toggle('away', !clock.onStudy);
-    hud.caption.textContent = clock.onStudy ? 'On study' : 'Away now';
     updateClock();
     if (!hud.host.isConnected) {
       document.documentElement.append(hud.host);
@@ -214,7 +218,7 @@
       const next = await chrome.runtime.sendMessage({ type: 'GET_TIMER' });
       if (id !== requestId) return;
       clock = next;
-      if (clock?.status === 'running') show();
+      if (clock?.status === 'running' && !clock.onStudy) show();
       else hide();
     } catch (error) {
       if (id === requestId) hide();

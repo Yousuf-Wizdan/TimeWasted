@@ -11,7 +11,7 @@ A desktop Brave MV3 extension that measures time away from one or two exact YouT
 
 No build step, dependencies, or network access are needed.
 
-After updating an unpacked copy, click **Reload** on the Study Zone card in `brave://extensions`. Reload any open web pages where you want the floating timer to appear.
+After updating an unpacked copy, click **Reload** on the Study Zone card in `brave://extensions`.
 
 ## Use
 
@@ -26,7 +26,7 @@ The same video survives timestamp changes, page reloads, and playback controls b
 
 ### Floating timer
 
-During a session, the floating timer shows your current and total time away on the visible web page. Drag the **Study Zone** header to move it. You can also focus the header and use the arrow keys. The extension remembers its position across tabs and browser restarts.
+While you're away from study, the floating timer shows your current and total time away on the active web page. It disappears when you return to a selected video. Drag the **Study Zone** header to move it. You can also focus the header and use the arrow keys. The extension remembers its position across tabs and browser restarts.
 
 Open the toolbar popup and use **Show floating timer** to hide or restore it. The session keeps tracking time while the timer is hidden.
 

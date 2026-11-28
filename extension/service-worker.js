@@ -33,21 +33,23 @@ async function save(state) {
 }
 
 function dispatch(event) {
-  return enqueue(async () => {
-    const current = await load();
-    const next = reduce(current, { ...event, now: nowOf(event) });
-    if (next !== current) {
-      await save(next);
-      const before = readTimer(current);
-      const after = readTimer(next);
-      if (Object.keys(after).some((key) => before[key] !== after[key])) {
-        // Wake visible timers without exposing the session in storage.local.
-        await chrome.storage.local.set({ [TIMER_CHANGE_KEY]: crypto.randomUUID() });
-      }
+  return enqueue(() => applyEvent(event));
+}
+
+async function applyEvent(event) {
+  const current = await load();
+  const next = reduce(current, { ...event, now: nowOf(event) });
+  if (next !== current) {
+    await save(next);
+    const before = readTimer(current);
+    const after = readTimer(next);
+    if (Object.keys(after).some((key) => before[key] !== after[key])) {
+      // Wake visible timers without exposing the session in storage.local.
+      await chrome.storage.local.set({ [TIMER_CHANGE_KEY]: crypto.randomUUID() });
     }
-    await syncBadge(next);
-    return next;
-  });
+  }
+  await syncBadge(next);
+  return next;
 }
 
 async function syncBadge(state) {
@@ -99,20 +101,6 @@ function getView() {
 
 function getTimer() {
   return enqueue(async () => readTimer(await load()));
-}
-
-async function syncActiveTab(windowId, now) {
-  if (windowId === null) return;
-  const tabs = await chrome.tabs.query({ windowId, active: true });
-  const tab = tabs[0];
-  if (!tab || tab.id === undefined) return;
-  await dispatch({
-    type: 'TAB_ACTIVATED',
-    tabId: tab.id,
-    windowId: tab.windowId ?? windowId,
-    videoId: normalizeVideoId(tab.url),
-    now,
-  });
 }
 
 function returnToStudy() {
@@ -178,28 +166,56 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-chrome.windows.onFocusChanged.addListener(async (windowId) => {
-  const now = Date.now();
-  const focusedWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
-  await dispatch({ type: 'FOCUS', windowId: focusedWindowId, now });
-  await syncActiveTab(focusedWindowId, now);
+chrome.runtime.onInstalled.addListener(async () => {
+  // Pages already open at install or reload missed declarative injection.
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+  await Promise.allSettled(tabs.map(({ id: tabId }) =>
+    chrome.scripting.executeScript({ target: { tabId }, files: ['ui/overlay.js'] })
+  ));
 });
 
-chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+chrome.windows.onFocusChanged.addListener((windowId) => {
   const now = Date.now();
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    await dispatch({
-      type: 'TAB_ACTIVATED',
-      tabId,
-      windowId,
-      videoId: normalizeVideoId(tab.url),
+  const focusedWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
+  return enqueue(async () => {
+    let tab;
+    if (focusedWindowId !== null) {
+      try {
+        [tab] = await chrome.tabs.query({ windowId: focusedWindowId, active: true });
+      } catch {
+        // The window may have closed before the query ran.
+      }
+    }
+    if (tab?.id === undefined) {
+      return applyEvent({ type: 'FOCUS', windowId: focusedWindowId, now });
+    }
+    return applyEvent({
+      type: 'SEED',
+      windowId: focusedWindowId,
+      tabs: [{
+        tabId: tab.id,
+        windowId: focusedWindowId,
+        videoId: normalizeVideoId(tab.url),
+        active: true,
+      }],
       now,
     });
-  } catch {
-    // Tab closed between the activation and the read; onRemoved will settle it.
-    await dispatch({ type: 'TAB_ACTIVATED', tabId, windowId, now });
-  }
+  });
+});
+
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  const now = Date.now();
+  return enqueue(async () => {
+    const event = { type: 'TAB_ACTIVATED', tabId, windowId, now };
+    let tab;
+    try {
+      tab = await chrome.tabs.get(tabId);
+    } catch {
+      // Tab closed between the activation and the read; onRemoved will settle it.
+      return applyEvent(event);
+    }
+    return applyEvent({ ...event, videoId: normalizeVideoId(tab.url) });
+  });
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -249,7 +265,8 @@ for (const event of [chrome.webNavigation.onCommitted, chrome.webNavigation.onHi
 // clear storage.session, so a fresh worker always begins in the idle state.
 if (!bootstrapped) {
   bootstrapped = true;
-  (async () => {
+  const now = Date.now();
+  enqueue(async () => {
     let lastFocused = null;
     let tabs = [];
     try {
@@ -258,7 +275,7 @@ if (!bootstrapped) {
     } catch (error) {
       console.warn('[study-zone] could not seed browser state', error);
     }
-    await dispatch({
+    await applyEvent({
       type: 'SEED',
       windowId: lastFocused && lastFocused.focused ? lastFocused.id : null,
       tabs: tabs.map((tab) => ({
@@ -267,7 +284,7 @@ if (!bootstrapped) {
         videoId: normalizeVideoId(tab.url),
         active: tab.active === true,
       })),
-      now: Date.now(),
+      now,
     });
-  })();
+  });
 }
