@@ -1,0 +1,255 @@
+// Browser adapter and single owner of the session in chrome.storage.session.
+// Every state change goes through one serialized queue. The model stays pure.
+
+import { createState, derive, hydrate, reduce } from './lib/model.js';
+import { canonicalUrl, normalizeVideoId } from './lib/youtube.js';
+
+const KEY = 'study-zone:session';
+const BADGE_AWAY = '#B0691B';
+const BADGE_ON = '#245841';
+
+let queue = Promise.resolve();
+let bootstrapped = false;
+
+function enqueue(task) {
+  queue = queue.then(task, task).catch((error) => {
+    console.error('[study-zone] queued task failed', error);
+  });
+  return queue;
+}
+
+function nowOf(event) {
+  return Number.isFinite(event && event.now) ? event.now : Date.now();
+}
+
+async function load() {
+  const stored = await chrome.storage.session.get(KEY);
+  return hydrate(stored[KEY] || createState());
+}
+
+async function save(state) {
+  await chrome.storage.session.set({ [KEY]: state });
+}
+
+function dispatch(event) {
+  return enqueue(async () => {
+    const current = await load();
+    const next = reduce(current, { ...event, now: nowOf(event) });
+    if (next !== current) await save(next);
+    await syncBadge(next);
+    return next;
+  });
+}
+
+async function syncBadge(state) {
+  const view = derive(state, Date.now());
+  const away = view.status === 'running' && !view.onStudy;
+  const text = away ? 'AWAY' : view.status === 'running' ? 'ON' : '';
+  await chrome.action.setBadgeText({ text });
+  await chrome.action.setBadgeBackgroundColor({ color: away ? BADGE_AWAY : BADGE_ON });
+  await chrome.action.setTitle({
+    title: away
+      ? 'Study Zone: away from study'
+      : view.status === 'running'
+        ? 'Study Zone: on a study video'
+        : 'Study Zone',
+  });
+}
+
+async function listCandidates(state) {
+  const tabs = await chrome.tabs.query({});
+  const selected = new Set(state.targets.map((t) => `${t.tabId}:${t.videoId}`));
+  const candidates = [];
+  for (const tab of tabs) {
+    if (tab.id === undefined) continue;
+    const videoId = normalizeVideoId(tab.url);
+    if (!videoId || selected.has(`${tab.id}:${videoId}`)) continue;
+    candidates.push({
+      tabId: tab.id,
+      windowId: tab.windowId,
+      videoId,
+      title: tab.title || videoId,
+      url: canonicalUrl(videoId),
+    });
+  }
+  return candidates;
+}
+
+function getView() {
+  return enqueue(async () => {
+    const state = await load();
+    const view = derive(state, Date.now());
+    return {
+      ...view,
+      awaySince: state.awaySince,
+      settledMs: state.settledMs,
+      candidates: await listCandidates(state),
+    };
+  });
+}
+
+async function syncActiveTab(windowId, now) {
+  if (windowId === null) return;
+  const tabs = await chrome.tabs.query({ windowId, active: true });
+  const tab = tabs[0];
+  if (!tab || tab.id === undefined) return;
+  await dispatch({
+    type: 'TAB_ACTIVATED',
+    tabId: tab.id,
+    windowId: tab.windowId ?? windowId,
+    videoId: normalizeVideoId(tab.url),
+    now,
+  });
+}
+
+function returnToStudy() {
+  return enqueue(async () => {
+    const state = await load();
+    const view = derive(state, Date.now());
+    const open = view.targets.filter((t) => t.status !== 'closed');
+    const choice =
+      open.find((t) => t.status === 'background') ||
+      open.find((t) => t.status === 'moved') ||
+      open[0] ||
+      view.targets[0];
+
+    if (!choice) return { ok: false, reason: 'empty' };
+
+    let tab;
+    try {
+      tab = await chrome.tabs.get(choice.tabId);
+    } catch {
+      return { ok: false, reason: 'closed', target: choice };
+    }
+
+    try {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    } catch {
+      // The tab may live in a window that is already being closed.
+    }
+    const update = { active: true };
+    if (normalizeVideoId(tab.url) !== choice.videoId) update.url = choice.url;
+    await chrome.tabs.update(tab.id, update);
+    return { ok: true, target: choice };
+  });
+}
+
+function handleMessage(message) {
+  if (!message || typeof message.type !== 'string') return Promise.resolve({ ok: false });
+  switch (message.type) {
+    case 'GET_VIEW':
+      return getView();
+    case 'START':
+      return dispatch({ type: 'START' }).then(() => ({ ok: true }));
+    case 'END':
+      return dispatch({ type: 'END' }).then(() => ({ ok: true }));
+    case 'SET_SELECTION':
+      return dispatch({ type: 'SET_SELECTION', targets: message.targets }).then(() => ({ ok: true }));
+    case 'RETURN':
+      return returnToStudy();
+    default:
+      return Promise.resolve({ ok: false });
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  handleMessage(message).then(sendResponse, (error) => {
+    console.error('[study-zone] message failed', error);
+    sendResponse({ ok: false });
+  });
+  return true;
+});
+
+chrome.windows.onFocusChanged.addListener(async (windowId) => {
+  const now = Date.now();
+  const focusedWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
+  await dispatch({ type: 'FOCUS', windowId: focusedWindowId, now });
+  await syncActiveTab(focusedWindowId, now);
+});
+
+chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
+  const now = Date.now();
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    await dispatch({
+      type: 'TAB_ACTIVATED',
+      tabId,
+      windowId,
+      videoId: normalizeVideoId(tab.url),
+      now,
+    });
+  } catch {
+    // Tab closed between the activation and the read; onRemoved will settle it.
+    await dispatch({ type: 'TAB_ACTIVATED', tabId, windowId, now });
+  }
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  const now = Date.now();
+  if (changeInfo.url === undefined && changeInfo.status !== 'complete') return;
+  const url = changeInfo.url !== undefined ? changeInfo.url : tab.url;
+  await dispatch({
+    type: 'TAB_URL',
+    tabId,
+    videoId: normalizeVideoId(url),
+    windowId: tab.windowId ?? null,
+    now,
+  });
+});
+
+chrome.tabs.onMoved.addListener((tabId, moveInfo) => {
+  dispatch({ type: 'TAB_WINDOW', tabId, windowId: moveInfo.newWindowId, now: Date.now() });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  dispatch({ type: 'TAB_REMOVED', tabId, now: Date.now() });
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  dispatch({ type: 'WINDOW_REMOVED', windowId, now: Date.now() });
+});
+
+// History-state changes (SPA navigation and YouTube's own in-page routing)
+// are not always reported by tabs.onUpdated.
+const YOUTUBE_FILTER = {
+  url: [{ hostContains: 'youtube.com' }, { hostContains: 'youtu.be' }],
+};
+for (const event of [chrome.webNavigation.onCommitted, chrome.webNavigation.onHistoryStateUpdated]) {
+  event.addListener((details) => {
+    if (details.frameId !== 0) return;
+    dispatch({
+      type: 'TAB_URL',
+      tabId: details.tabId,
+      videoId: normalizeVideoId(details.url),
+      windowId: null,
+      now: Date.now(),
+    });
+  }, YOUTUBE_FILTER);
+}
+
+// Seed current browser facts once per worker instance. Full browser restarts
+// clear storage.session, so a fresh worker always begins in the idle state.
+if (!bootstrapped) {
+  bootstrapped = true;
+  (async () => {
+    let lastFocused = null;
+    let tabs = [];
+    try {
+      lastFocused = await chrome.windows.getLastFocused();
+      tabs = await chrome.tabs.query({});
+    } catch (error) {
+      console.warn('[study-zone] could not seed browser state', error);
+    }
+    await dispatch({
+      type: 'SEED',
+      windowId: lastFocused && lastFocused.focused ? lastFocused.id : null,
+      tabs: tabs.map((tab) => ({
+        tabId: tab.id,
+        windowId: tab.windowId,
+        videoId: normalizeVideoId(tab.url),
+        active: tab.active === true,
+      })),
+      now: Date.now(),
+    });
+  })();
+}

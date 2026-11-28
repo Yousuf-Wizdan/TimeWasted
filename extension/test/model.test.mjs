@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createState,
+  derive,
+  formatDuration,
+  hydrate,
+  reduce,
+} from '../lib/model.js';
+import { canonicalUrl } from '../lib/youtube.js';
+
+const ID = 'dQw4w9WgXcQ';
+const OTHER = 'aaaaaaaaaaa';
+const REPLACEMENT = 'bbbbbbbbbbb';
+const TAB = 7;
+const WIN = 1;
+
+function apply(state, events) {
+  return events.reduce((current, event) => reduce(current, event), state);
+}
+
+function events(...list) {
+  return list;
+}
+
+function watchingSession() {
+  return apply(createState(), [
+    {
+      type: 'SEED',
+      windowId: WIN,
+      tabs: [{ tabId: TAB, windowId: WIN, videoId: ID, active: true }],
+      now: 0,
+    },
+    { type: 'SET_SELECTION', targets: [{ tabId: TAB, videoId: ID, title: 'Lecture 1' }] },
+    { type: 'START', now: 0 },
+  ]);
+}
+
+test('a new session on the exact selected video starts with no time away', () => {
+  const view = derive(watchingSession(), 5000);
+  assert.equal(view.status, 'running');
+  assert.equal(view.onStudy, true);
+  assert.equal(view.awayMs, 0);
+  assert.equal(view.totalMs, 0);
+  assert.equal(view.targets[0].status, 'watching');
+  assert.equal(view.targets[0].url, canonicalUrl(ID));
+});
+
+test('time in another app opens one away interval at the moment focus is lost', () => {
+  const state = apply(watchingSession(), events({ type: 'FOCUS', windowId: null, now: 1000 }));
+  const view = derive(state, 2500);
+  assert.equal(view.onStudy, false);
+  assert.equal(view.awayMs, 1500);
+  assert.equal(view.totalMs, 1500);
+});
+
+test('multiple away events do not restart or double-count the interval', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'FOCUS', windowId: null, now: 1000 },
+      { type: 'TAB_ACTIVATED', tabId: 99, windowId: WIN, now: 1200 },
+      { type: 'FOCUS', windowId: null, now: 1500 },
+      { type: 'TAB_ACTIVATED', tabId: TAB, windowId: WIN, now: 3000 },
+      { type: 'FOCUS', windowId: WIN, now: 3000 },
+      { type: 'FOCUS', windowId: null, now: 3100 }
+    )
+  );
+  const view = derive(state, 4000);
+  assert.equal(view.onStudy, false);
+  // 1000-3000 settled once, then the new departure at 3100 started a second interval.
+  assert.equal(view.totalMs, 2900);
+  assert.equal(view.awayMs, 900);
+});
+
+test('returning to the exact tab and video settles the interval once', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'FOCUS', windowId: null, now: 1000 },
+      { type: 'FOCUS', windowId: WIN, now: 3000 },
+      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 3500 }
+    )
+  );
+  const view = derive(state, 9000);
+  assert.equal(view.onStudy, true);
+  assert.equal(view.totalMs, 2000);
+  assert.equal(view.awayMs, 0);
+});
+
+test('a different video in the same tab is away; the original video returns', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'TAB_URL', tabId: TAB, videoId: OTHER, now: 1000 },
+      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 2000 },
+      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 2500 }
+    )
+  );
+  const view = derive(state, 5000);
+  assert.equal(view.onStudy, true);
+  assert.equal(view.totalMs, 1000);
+  assert.equal(view.targets[0].status, 'watching');
+});
+
+test('activation that carries the selected video settles at the event time', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'TAB_ACTIVATED', tabId: 99, windowId: WIN, videoId: null, now: 1000 },
+      { type: 'TAB_ACTIVATED', tabId: TAB, windowId: WIN, videoId: ID, now: 2000 }
+    )
+  );
+  const view = derive(state, 5000);
+  assert.equal(view.onStudy, true);
+  assert.equal(view.totalMs, 1000);
+});
+
+test('a timestamp-only URL change keeps the same video on study', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'TAB_URL', tabId: TAB, videoId: ID, windowId: WIN, now: 1000 },
+      { type: 'TAB_URL', tabId: TAB, videoId: ID, windowId: WIN, now: 2000 }
+    )
+  );
+  assert.equal(derive(state, 3000).totalMs, 0);
+  assert.equal(derive(state, 3000).onStudy, true);
+});
+
+test('closing the last selected tab keeps counting until the target is replaced', () => {
+  const away = apply(
+    watchingSession(),
+    events(
+      { type: 'FOCUS', windowId: null, now: 1000 },
+      { type: 'TAB_REMOVED', tabId: TAB, now: 1500 },
+      { type: 'TAB_URL', tabId: 9, videoId: REPLACEMENT, windowId: WIN, now: 3500 },
+      {
+        type: 'SET_SELECTION',
+        targets: [{ tabId: 9, videoId: REPLACEMENT, title: 'Replacement' }],
+        now: 3500,
+      }
+    )
+  );
+  const stillAway = derive(away, 3500);
+  assert.equal(stillAway.totalMs, 2500);
+  assert.equal(stillAway.targets[0].status, 'background');
+
+  const returned = apply(
+    away,
+    events(
+      { type: 'TAB_ACTIVATED', tabId: 9, windowId: WIN, now: 4000 },
+      { type: 'FOCUS', windowId: WIN, now: 4000 }
+    )
+  );
+  const view = derive(returned, 8000);
+  assert.equal(view.onStudy, true);
+  assert.equal(view.totalMs, 3000);
+});
+
+test('selection holds at most two distinct tab and video pairs', () => {
+  const state = reduce(createState(), {
+    type: 'SET_SELECTION',
+    targets: [
+      { tabId: 1, videoId: ID, title: 'A' },
+      { tabId: 2, videoId: OTHER, title: 'B' },
+      { tabId: 3, videoId: REPLACEMENT, title: 'C' },
+      { tabId: 1, videoId: ID, title: 'A again' },
+    ],
+  });
+  assert.equal(state.targets.length, 2);
+  assert.deepEqual(
+    state.targets.map((t) => [t.tabId, t.videoId]),
+    [
+      [1, ID],
+      [2, OTHER],
+    ]
+  );
+});
+
+test('a second selected video in a background tab is reported as background', () => {
+  const state = apply(
+    watchingSession(),
+    events(
+      { type: 'TAB_URL', tabId: 8, videoId: OTHER, windowId: WIN, now: 100 },
+      {
+        type: 'SET_SELECTION',
+        targets: [
+          { tabId: TAB, videoId: ID, title: 'A' },
+          { tabId: 8, videoId: OTHER, title: 'B' },
+        ],
+      }
+    )
+  );
+  const view = derive(state, 200);
+  assert.equal(view.onStudy, true);
+  assert.equal(view.targets[0].status, 'watching');
+  assert.equal(view.targets[1].status, 'background');
+});
+
+test('a missing window counts as away, and window removal clears focus', () => {
+  const state = apply(watchingSession(), events({ type: 'WINDOW_REMOVED', windowId: WIN, now: 1000 }));
+  const view = derive(state, 2000);
+  assert.equal(view.onStudy, false);
+  assert.equal(view.totalMs, 1000);
+  assert.equal(view.targets[0].status, 'closed');
+});
+
+test('ending a session resets totals and a new session starts fresh', () => {
+  const ended = apply(
+    watchingSession(),
+    events(
+      { type: 'FOCUS', windowId: null, now: 1000 },
+      { type: 'END', now: 2000 }
+    )
+  );
+  assert.equal(derive(ended, 5000).status, 'idle');
+  assert.equal(derive(ended, 5000).totalMs, 0);
+
+  const restarted = reduce(ended, { type: 'START', now: 3000 });
+  assert.equal(derive(restarted, 3500).totalMs, 500);
+});
+
+test('stored snapshots are validated at the storage boundary', () => {
+  assert.equal(hydrate(null).status, 'idle');
+  const repaired = hydrate({
+    version: 1,
+    status: 'running',
+    settledMs: -5,
+    awaySince: 'yesterday',
+    targets: 'not an array',
+    tabs: null,
+  });
+  assert.equal(repaired.settledMs, 0);
+  assert.equal(repaired.awaySince, null);
+  assert.deepEqual(repaired.targets, []);
+});
+
+test('duration formatting counts whole seconds and does not cap minutes', () => {
+  assert.equal(formatDuration(0), '00:00');
+  assert.equal(formatDuration(65999), '01:05');
+  assert.equal(formatDuration(7_200_000), '120:00');
+});
