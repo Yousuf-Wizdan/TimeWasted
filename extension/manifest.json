@@ -24,10 +24,6 @@
       "matches": ["http://*/*", "https://*/*"]
     }
   ],
-  "permissions": ["storage", "tabs", "webNavigation"],
-  "host_permissions": [
-    "https://www.youtube.com/*",
-    "https://m.youtube.com/*",
-    "https://youtu.be/*"
-  ]
+  "permissions": ["storage", "tabs", "webNavigation", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"]
 }
