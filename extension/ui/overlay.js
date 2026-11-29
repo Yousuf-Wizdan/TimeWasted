@@ -3,20 +3,98 @@
   globalThis.studyZoneTimerLoaded = true;
 
   const {
-    TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_CHANGE_KEY, formatDuration, readDurations,
+    TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_COMPACT_KEY, TIMER_CHANGE_KEY,
+    formatDuration, readDurations,
+    NUDGE_DELAY_KEY, nudgeIsDue, readNudgeDelay,
   } = await import(chrome.runtime.getURL('lib/timer.js'));
 
   // Reloading the extension can leave its old panel in an open document.
   document.querySelector('study-zone-timer')?.remove();
 
   const margin = 12;
+  const waitingAfterMs = 120_000;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let enabled = false;
+  let compact = false;
+  let compactPending = false;
   let position = null;
   let clock = null;
+  let nudgeDelay = 0;
+  let actionPending = false;
   let requestId = 0;
   let ticker = null;
+  let welcomeTimeout = null;
+  let shownWelcomeUntil = null;
+  let phase = 'hidden';
   let hud = null;
   let drag = null;
+
+  const moth = [
+    '     y             y',
+    '      y           y',
+    '       oy       yo',
+    '        o       o',
+    '       ooooooooooo',
+    '    oooLLLLLLLLLLLooo',
+    '  oooLLlllllllllllLLooo',
+    ' owwLlllllllllllllllLwwo',
+    ' owwLlllllllllllllllLwwo',
+    'owwLlllllllllllllllllLwwo',
+    'owwLlllllllllllllllllLwwo',
+    'owwLllpplllllllllppllLwwo',
+    'owwLlllllllllllllllllLwwo',
+    ' owwLLlllllllllllllLLwwo',
+    '  owwwLLlllllllLLLwwwwo',
+    '   ooowwLLLLLLLwwwoooo',
+    '     ooooLLLLoooooo',
+    '        oyoooyo',
+    '         o   o',
+  ];
+  const mothColors = {
+    o: '#29203d', y: '#ffd17d', L: '#bba6e5', l: '#e7d8ff', w: '#8069a5', p: '#e098b7',
+  };
+
+  function paintMascot(pose) {
+    const { mascot } = hud;
+    if (mascot.dataset.pose === pose) return;
+    mascot.dataset.pose = pose;
+    const brush = mascot.getContext('2d');
+    if (!brush) return;
+
+    brush.clearRect(0, 0, mascot.width, mascot.height);
+    moth.forEach((row, y) => {
+      Array.from(row).forEach((pixel, x) => {
+        if (pixel === ' ') return;
+        brush.fillStyle = mothColors[pixel];
+        brush.fillRect(x + 1, y + 2, 1, 1);
+      });
+    });
+    brush.fillStyle = mothColors.o;
+    for (const x of [8, 16]) {
+      if (pose === 'alert') {
+        brush.fillRect(x, 10, 2, 3);
+      } else if (pose === 'waiting') {
+        brush.fillRect(x, 12, 3, 1);
+      } else {
+        brush.fillRect(x + 1, 10, 1, 1);
+        brush.fillRect(x, 11, 1, 1);
+        brush.fillRect(x + 2, 11, 1, 1);
+      }
+    }
+    brush.fillRect(12, 14, 3, 1);
+    if (pose === 'happy') {
+      brush.fillRect(13, 15, 1, 1);
+      brush.fillStyle = mothColors.y;
+      brush.fillRect(23, 3, 1, 5);
+      brush.fillRect(21, 5, 5, 1);
+    } else if (pose === 'waiting') {
+      brush.fillStyle = mothColors.L;
+      brush.fillRect(22, 1, 4, 1);
+      brush.fillRect(24, 2, 1, 1);
+      brush.fillRect(23, 3, 1, 1);
+      brush.fillRect(22, 4, 4, 1);
+    }
+  }
 
   function makeHud() {
     const host = document.createElement('study-zone-timer');
@@ -35,7 +113,7 @@
       * { box-sizing: border-box; }
       section {
         --accent: #ffd17d;
-        width: min(164px, calc(100vw - 24px));
+        width: min(190px, calc(100vw - 24px));
         padding: 3px;
         border: 2px solid #0e1519;
         background: #202c32;
@@ -44,63 +122,139 @@
         font: 600 11px/1.2 'Courier New', monospace;
         font-variant-numeric: tabular-nums;
       }
+      section.compact { width: min(154px, calc(100vw - 24px)); }
+      [hidden] { display: none !important; }
+      header { display: flex; gap: 2px; }
       button {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        width: 100%;
         margin: 0;
-        padding: 6px 7px;
         border: 0;
         border-radius: 0;
         background: #314249;
         color: #eef4ef;
         font: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      .handle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1;
+        min-width: 0;
+        padding: 6px 7px;
         text-align: left;
         text-transform: uppercase;
         cursor: grab;
         touch-action: none;
         user-select: none;
       }
-      button:active { cursor: grabbing; }
-      button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-      button::before {
+      .handle:active { cursor: grabbing; }
+      .handle::before {
         content: '';
         width: 6px;
         height: 6px;
         background: var(--accent);
         box-shadow: 2px 2px 0 #0e1519;
       }
-      button::after {
+      .handle::after {
         content: '';
         margin-left: auto;
         width: 8px;
         height: 6px;
         border-block: 2px dotted #b8c8c9;
       }
-      .readout { padding: 6px 7px 4px; }
+      .compact-toggle {
+        flex: 0 0 29px;
+        min-height: 26px;
+        padding: 0;
+        color: var(--accent);
+        font-size: 17px;
+        line-height: 1;
+      }
+      .compact-toggle:hover { background: #41555e; }
+      .compact-toggle[aria-pressed="true"] { background: #172126; }
+      .readout { padding: 6px 7px; }
+      .screen {
+        display: flex;
+        min-height: 49px;
+        align-items: center;
+        justify-content: space-between;
+        gap: 3px;
+        padding: 3px 5px;
+        background: #192429;
+        box-shadow: inset 0 0 0 1px #43545a;
+      }
       .caption { color: var(--accent); text-transform: uppercase; }
-      .time { color: var(--accent); font-size: 25px; font-weight: bold; }
+      .time { color: var(--accent); font-size: 25px; font-weight: bold; line-height: 1.1; }
+      canvas {
+        flex: 0 0 auto;
+        width: 54px;
+        height: 42px;
+        image-rendering: pixelated;
+      }
       .total {
         display: flex;
         justify-content: space-between;
         gap: 5px;
-        margin-top: 2px;
+        margin-top: 5px;
         padding-top: 5px;
         border-top: 1px solid #69808a;
+      }
+      .actions {
+        display: flex;
+        gap: 3px;
+        margin-top: 7px;
+      }
+      .actions button { padding: 6px 5px; }
+      .actions button:disabled { opacity: .65; cursor: default; }
+      .return {
+        flex: 1;
+        color: #1b2427;
+        background: #ffd17d;
+        box-shadow: inset 0 -2px #b78941;
+      }
+      .return:hover { background: #ffe1a7; }
+      .return:focus-visible { outline-color: #1b2427; }
+      .dismiss { min-width: 24px; }
+      .nudge-prompt { margin: 6px 0 0; color: var(--accent); }
+      .nudge-prompt:empty { position: absolute; }
+      .notice { margin: 5px 0 0; color: #ffe1a7; }
+      .notice:empty { position: absolute; }
+      section[data-phase="welcome"] {
+        --accent: #b2ebc0;
+        animation: welcome var(--welcome-duration) linear both;
+      }
+      .welcome { color: var(--accent); font-size: 13px; }
+      @keyframes welcome {
+        0%, 75% { opacity: 1; }
+        100% { opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        section[data-phase="welcome"] { animation: none; }
       }
     `);
     shadow.adoptedStyleSheets = [stylesheet];
 
     const panel = document.createElement('section');
     panel.setAttribute('aria-label', 'Study Zone floating timer');
+    const header = document.createElement('header');
     const handle = document.createElement('button');
     handle.type = 'button';
+    handle.className = 'handle';
     handle.textContent = 'Study Zone';
     handle.title = 'Drag or use the arrow keys to move the timer';
     handle.setAttribute('aria-label', 'Move Study Zone timer with the arrow keys');
+    const compactToggle = document.createElement('button');
+    compactToggle.type = 'button';
+    compactToggle.className = 'compact-toggle';
+    compactToggle.title = 'Compact mode';
+    compactToggle.setAttribute('aria-label', 'Compact mode');
+    header.append(handle, compactToggle);
     const readout = document.createElement('div');
     readout.className = 'readout';
+    const screen = document.createElement('div');
+    screen.className = 'screen';
+    const clocks = document.createElement('div');
     const caption = document.createElement('div');
     caption.className = 'caption';
     caption.textContent = 'Away now';
@@ -108,12 +262,41 @@
     current.className = 'time';
     current.setAttribute('role', 'timer');
     current.setAttribute('aria-label', 'Current time away');
+    clocks.append(caption, current);
+    const welcome = document.createElement('div');
+    welcome.className = 'welcome';
+    welcome.setAttribute('role', 'status');
+    welcome.textContent = 'Welcome back';
+    const mascot = document.createElement('canvas');
+    mascot.width = 27;
+    mascot.height = 21;
+    mascot.setAttribute('aria-hidden', 'true');
+    screen.append(clocks, welcome, mascot);
     const totalRow = document.createElement('div');
     totalRow.className = 'total';
     const total = document.createElement('strong');
     totalRow.append('Total away', total);
-    readout.append(caption, current, totalRow);
-    panel.append(handle, readout);
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const returnButton = document.createElement('button');
+    returnButton.type = 'button';
+    returnButton.className = 'return';
+    returnButton.textContent = 'Back to study';
+    const dismissButton = document.createElement('button');
+    dismissButton.type = 'button';
+    dismissButton.className = 'dismiss';
+    dismissButton.hidden = true;
+    dismissButton.textContent = '×';
+    dismissButton.setAttribute('aria-label', 'Dismiss return nudge');
+    const nudgePrompt = document.createElement('p');
+    nudgePrompt.className = 'nudge-prompt';
+    nudgePrompt.setAttribute('role', 'status');
+    const notice = document.createElement('p');
+    notice.className = 'notice';
+    notice.setAttribute('role', 'status');
+    actions.append(returnButton, dismissButton);
+    readout.append(screen, totalRow, nudgePrompt, actions, notice);
+    panel.append(header, readout);
     shadow.append(panel);
 
     handle.addEventListener('pointerdown', startDrag);
@@ -121,8 +304,14 @@
     handle.addEventListener('pointerup', endDrag);
     handle.addEventListener('lostpointercapture', cancelDrag);
     handle.addEventListener('keydown', moveWithKeys);
+    compactToggle.addEventListener('click', toggleCompact);
+    returnButton.addEventListener('click', (event) => act(event, 'RETURN'));
+    dismissButton.addEventListener('click', (event) => act(event, 'NUDGE_DISMISS'));
 
-    return { host, current, total };
+    return {
+      host, shadow, panel, header, compactToggle, clocks, current, totalRow, total, welcome,
+      mascot, actions, returnButton, dismissButton, notice, nudgePrompt,
+    };
   }
 
   function validPosition(value) {
@@ -184,26 +373,105 @@
   }
 
   function updateClock() {
-    const { awayMs, totalMs } = readDurations(clock, Date.now());
+    const now = Date.now();
+    const { awayMs, totalMs } = readDurations(clock, now);
     const current = formatDuration(awayMs);
     const total = formatDuration(totalMs);
     if (hud.current.textContent !== current) hud.current.textContent = current;
     if (hud.total.textContent !== total) hud.total.textContent = total;
+    if (!compact) paintMascot(awayMs >= waitingAfterMs ? 'waiting' : 'alert');
+    const showNudge = nudgeIsDue(clock, now, nudgeDelay);
+    if (hud.dismissButton.hidden === showNudge) {
+      if (!showNudge && hud.shadow.activeElement === hud.dismissButton) hud.returnButton.focus();
+      hud.nudgePrompt.textContent = showNudge ? 'Ready to get back to study?' : '';
+      hud.dismissButton.hidden = !showNudge;
+      if (!drag) place();
+    }
   }
 
-  function show() {
+  function syncCompact() {
+    if (!hud) return;
+    hud.panel.classList.toggle('compact', compact);
+    hud.compactToggle.setAttribute('aria-pressed', String(compact));
+    hud.compactToggle.textContent = compact ? '+' : '−';
+    hud.mascot.hidden = compact;
+    if (!compact && phase === 'welcome') paintMascot('happy');
+    if (phase === 'away') updateClock();
+    if (!drag) place();
+  }
+
+  async function toggleCompact(event) {
+    if (!event.isTrusted || compactPending || phase !== 'away') return;
+    compactPending = true;
+    try {
+      await chrome.storage.local.set({ [TIMER_COMPACT_KEY]: !compact });
+    } catch (error) {
+      reportError(error);
+    } finally {
+      compactPending = false;
+    }
+  }
+
+  async function act(event, type) {
+    if (!event.isTrusted || actionPending || phase !== 'away') return;
+    const awaySince = clock.awaySince;
+    if (type === 'NUDGE_DISMISS' && !nudgeIsDue(clock, Date.now(), nudgeDelay)) return;
+    actionPending = true;
+    hud.returnButton.disabled = hud.dismissButton.disabled = true;
+    let result;
+    try {
+      result = await chrome.runtime.sendMessage({ type, awaySince });
+    } catch (error) {
+      reportError(error);
+    } finally {
+      actionPending = false;
+      hud.returnButton.disabled = hud.dismissButton.disabled = false;
+    }
+    await refresh();
+    if (type === 'NUDGE_DISMISS' || phase !== 'away' || clock.awaySince !== awaySince) return;
+    hud.notice.textContent = result?.ok ? '' : result?.reason === 'closed'
+      ? 'Study tab closed. Open Study Zone in the toolbar to replace it.'
+      : result?.reason === 'empty'
+        ? 'Open Study Zone in the toolbar to choose a study video.'
+        : 'Could not return. Try again.';
+    if (!drag) place();
+  }
+
+  function show(nextPhase, remaining) {
     hud ??= makeHud();
-    updateClock();
+    if (phase !== nextPhase) {
+      stopTimers();
+      drag = null;
+      phase = nextPhase;
+      const away = phase === 'away';
+      hud.panel.dataset.phase = phase;
+      hud.header.hidden = hud.clocks.hidden = hud.totalRow.hidden = hud.actions.hidden = hud.notice.hidden =
+        hud.nudgePrompt.hidden = !away;
+      hud.welcome.hidden = away;
+      if (away) {
+        ticker = setInterval(updateClock, 250);
+      } else {
+        hud.panel.style.setProperty('--welcome-duration', `${remaining}ms`);
+        welcomeTimeout = setTimeout(hide, remaining);
+      }
+    }
+    syncCompact();
     if (!hud.host.isConnected) {
       document.documentElement.append(hud.host);
       place();
     }
-    ticker ??= setInterval(updateClock, 250);
+  }
+
+  function stopTimers() {
+    clearInterval(ticker);
+    ticker = null;
+    clearTimeout(welcomeTimeout);
+    welcomeTimeout = null;
   }
 
   function hide() {
-    clearInterval(ticker);
-    ticker = null;
+    stopTimers();
+    phase = 'hidden';
     drag = null;
     hud?.host.remove();
   }
@@ -217,9 +485,24 @@
     try {
       const next = await chrome.runtime.sendMessage({ type: 'GET_TIMER' });
       if (id !== requestId) return;
+      if (hud && next?.awaySince !== clock?.awaySince) hud.notice.textContent = '';
       clock = next;
-      if (clock?.status === 'running' && !clock.onStudy) show();
-      else hide();
+      if (clock?.status === 'running' && !clock.onStudy) {
+        show('away');
+        return;
+      }
+      const until = clock?.welcomeUntil;
+      const remaining = until - Date.now();
+      if (remaining > 0) {
+        if (phase === 'welcome' && until !== shownWelcomeUntil) hide();
+        const canShow = phase === 'welcome' || until !== shownWelcomeUntil;
+        shownWelcomeUntil = until;
+        if (canShow && !reducedMotion.matches) {
+          show('welcome', remaining);
+          return;
+        }
+      }
+      hide();
     } catch (error) {
       if (id === requestId) hide();
       reportError(error);
@@ -228,17 +511,27 @@
 
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('resize', () => { if (!drag) place(); });
+  reducedMotion.addEventListener('change', refresh);
 
-  const settings = await chrome.storage.local.get([TIMER_ENABLED_KEY, TIMER_POSITION_KEY]);
+  const settings = await chrome.storage.local.get([
+    TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_COMPACT_KEY, NUDGE_DELAY_KEY,
+  ]);
   enabled = settings[TIMER_ENABLED_KEY] !== false;
   position = validPosition(settings[TIMER_POSITION_KEY]);
+  compact = settings[TIMER_COMPACT_KEY] === true;
+  nudgeDelay = readNudgeDelay(settings[NUDGE_DELAY_KEY]);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (TIMER_POSITION_KEY in changes) {
       position = validPosition(changes[TIMER_POSITION_KEY].newValue);
       if (!drag) place();
     }
+    if (TIMER_COMPACT_KEY in changes) {
+      compact = changes[TIMER_COMPACT_KEY].newValue === true;
+      syncCompact();
+    }
     if (TIMER_ENABLED_KEY in changes) enabled = changes[TIMER_ENABLED_KEY].newValue !== false;
+    if (NUDGE_DELAY_KEY in changes) nudgeDelay = readNudgeDelay(changes[NUDGE_DELAY_KEY].newValue);
     if (TIMER_ENABLED_KEY in changes || TIMER_CHANGE_KEY in changes) refresh();
   });
   await refresh();

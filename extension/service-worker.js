@@ -1,8 +1,8 @@
 // Browser adapter and single owner of the session in chrome.storage.session.
 // Every state change goes through one serialized queue. The model stays pure.
 
-import { createState, derive, hydrate, readTimer, reduce } from './lib/model.js';
-import { TIMER_CHANGE_KEY } from './lib/timer.js';
+import { createState, derive, hydrate, onStudyTarget, readTimer, reduce } from './lib/model.js';
+import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, nudgeIsDue, readNudgeDelay } from './lib/timer.js';
 import { canonicalUrl, normalizeVideoId } from './lib/youtube.js';
 
 const KEY = 'study-zone:session';
@@ -43,7 +43,7 @@ async function applyEvent(event) {
     await save(next);
     const before = readTimer(current);
     const after = readTimer(next);
-    if (Object.keys(after).some((key) => before[key] !== after[key])) {
+    if (current.welcome !== next.welcome || Object.keys(after).some((key) => before[key] !== after[key])) {
       // Wake visible timers without exposing the session in storage.local.
       await chrome.storage.local.set({ [TIMER_CHANGE_KEY]: crypto.randomUUID() });
     }
@@ -99,60 +99,173 @@ function getView() {
   });
 }
 
-function getTimer() {
-  return enqueue(async () => readTimer(await load()));
-}
-
-function returnToStudy() {
+function getTimer(sender) {
   return enqueue(async () => {
     const state = await load();
-    const view = derive(state, Date.now());
-    const open = view.targets.filter((t) => t.status !== 'closed');
-    const choice =
-      open.find((t) => t.status === 'background') ||
-      open.find((t) => t.status === 'moved') ||
-      open[0] ||
-      view.targets[0];
-
-    if (!choice) return { ok: false, reason: 'empty' };
-
-    let tab;
-    try {
-      tab = await chrome.tabs.get(choice.tabId);
-    } catch {
-      return { ok: false, reason: 'closed', target: choice };
+    const active = onStudyTarget(state);
+    const timer = readTimer(state, active);
+    const welcome = state.welcome;
+    if (welcome && welcome.tabId === sender.tab?.id && welcome.until > Date.now() &&
+        active?.videoId === normalizeVideoId(sender.url) &&
+        (!welcome.documentId || welcome.documentId === sender.documentId)) {
+      if (!welcome.documentId && sender.documentId) {
+        await save({ ...state, welcome: { ...welcome, documentId: sender.documentId } });
+      }
+      return { ...timer, welcomeUntil: welcome.until };
     }
+    return timer;
+  });
+}
 
+async function hasOpenPopup() {
+  try {
+    const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['POPUP'] });
+    return Array.isArray(contexts) && contexts.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveFocusedWindow(windowId) {
+  if (windowId !== null) return windowId;
+  if (!(await hasOpenPopup())) return null;
+  try {
+    const last = await chrome.windows.getLastFocused();
+    return last?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function applyWindowFocus(windowId, now = Date.now()) {
+  let tab;
+  if (windowId !== null) {
     try {
-      await chrome.windows.update(tab.windowId, { focused: true });
+      [tab] = await chrome.tabs.query({ windowId, active: true });
     } catch {
-      // The tab may live in a window that is already being closed.
+      // The window may have closed before the query ran.
     }
+  }
+  if (tab?.id === undefined) {
+    return applyEvent({ type: 'FOCUS', windowId, now });
+  }
+  return applyEvent({
+    type: 'SEED',
+    windowId,
+    tabs: [{
+      tabId: tab.id,
+      windowId,
+      videoId: normalizeVideoId(tab.url),
+      active: true,
+    }],
+    now,
+  });
+}
+
+async function returnToStudy(state) {
+  const view = derive(state, Date.now());
+  const open = view.targets.filter((t) => t.status !== 'closed');
+  const choice =
+    open.find((t) => t.status === 'background') ||
+    open.find((t) => t.status === 'moved') ||
+    open[0] ||
+    view.targets[0];
+
+  if (!choice) return { ok: false, reason: 'empty' };
+
+  let tab;
+  let activeTab;
+  try {
+    tab = await chrome.tabs.get(choice.tabId);
     const update = { active: true };
     if (normalizeVideoId(tab.url) !== choice.videoId) update.url = choice.url;
-    await chrome.tabs.update(tab.id, update);
-    return { ok: true, target: choice };
+    activeTab = await chrome.tabs.update(tab.id, update);
+  } catch {
+    return { ok: false, reason: 'closed', target: choice };
+  }
+
+  let focusedWindow;
+  try {
+    focusedWindow = await chrome.windows.update(tab.windowId, { focused: true });
+  } catch {
+    // The tab may live in a window that is already being closed.
+  }
+  if (focusedWindow && (focusedWindow.focused || await hasOpenPopup()) && activeTab?.active) {
+    await applyEvent({
+      type: 'SEED',
+      windowId: focusedWindow.id,
+      tabs: [{
+        tabId: activeTab.id,
+        windowId: activeTab.windowId,
+        videoId: normalizeVideoId(activeTab.url),
+        active: true,
+      }],
+    });
+  }
+  return { ok: true, target: choice };
+}
+
+async function focusedSenderTab(sender) {
+  const focused = await chrome.windows.getLastFocused();
+  if (!focused?.focused || focused.id !== sender.tab.windowId) return null;
+  const [tab] = await chrome.tabs.query({ windowId: focused.id, active: true });
+  return tab?.id === sender.tab.id && tab.url === sender.url ? tab : null;
+}
+
+function actFromTimer(message, sender) {
+  return enqueue(async () => {
+    const state = await load();
+    const timer = readTimer(state);
+    if (timer.status !== 'running' || timer.onStudy || timer.awaySince === null ||
+        timer.awaySince !== message.awaySince) return { ok: false };
+
+    const settings = await chrome.storage.local.get([TIMER_ENABLED_KEY, NUDGE_DELAY_KEY]);
+    if (settings[TIMER_ENABLED_KEY] === false) return { ok: false };
+    const fromNudge = message.type !== 'RETURN';
+    if (fromNudge && !nudgeIsDue(timer, Date.now(), readNudgeDelay(settings[NUDGE_DELAY_KEY]))) {
+      return { ok: false };
+    }
+
+    const tab = await focusedSenderTab(sender);
+    if (!tab) return { ok: false };
+    const videoId = normalizeVideoId(tab.url);
+    if (state.targets.some((target) => target.tabId === tab.id && target.videoId === videoId)) {
+      return { ok: false };
+    }
+
+    if (message.type !== 'NUDGE_DISMISS') {
+      const result = await returnToStudy(state);
+      if (!result.ok) return { ok: false, reason: fromNudge ? 'unavailable' : result.reason };
+    }
+    if (fromNudge) await applyEvent({ type: 'DISMISS_NUDGE', awaySince: message.awaySince });
+    return { ok: true };
   });
 }
 
 function handleMessage(message, sender) {
   if (!message || sender.id !== chrome.runtime.id) return Promise.resolve({ ok: false });
   const extensionPage = sender.url?.startsWith(chrome.runtime.getURL(''));
-  const topFramePage = sender.tab && sender.frameId === 0 && /^https?:\/\//.test(sender.url);
-  if (message.type === 'GET_TIMER' && (extensionPage || topFramePage)) return getTimer();
+  const topFramePage = Number.isInteger(sender.tab?.id) && sender.frameId === 0 &&
+    /^https?:\/\//.test(sender.url) && (!sender.documentLifecycle || sender.documentLifecycle === 'active');
+  if (message.type === 'GET_TIMER' && (extensionPage || topFramePage)) return getTimer(sender);
+  if (topFramePage && ['RETURN', 'NUDGE_RETURN', 'NUDGE_DISMISS'].includes(message.type)) {
+    return actFromTimer(message, sender);
+  }
   if (!extensionPage) return Promise.resolve({ ok: false });
 
   switch (message.type) {
     case 'GET_VIEW':
       return getView();
     case 'START':
-      return dispatch({ type: 'START' }).then(() => ({ ok: true }));
+      return dispatch({ type: 'START', goal: message.goal }).then(() => ({ ok: true }));
     case 'END':
       return dispatch({ type: 'END' }).then(() => ({ ok: true }));
+    case 'SET_GOAL_OUTCOME':
+      return dispatch({ type: 'SET_GOAL_OUTCOME', outcome: message.outcome }).then(() => ({ ok: true }));
     case 'SET_SELECTION':
       return dispatch({ type: 'SET_SELECTION', targets: message.targets }).then(() => ({ ok: true }));
     case 'RETURN':
-      return returnToStudy();
+      return enqueue(async () => returnToStudy(await load()));
     default:
       return Promise.resolve({ ok: false });
   }
@@ -174,33 +287,27 @@ chrome.runtime.onInstalled.addListener(async () => {
   ));
 });
 
-chrome.windows.onFocusChanged.addListener((windowId) => {
-  const now = Date.now();
-  const focusedWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
-  return enqueue(async () => {
-    let tab;
-    if (focusedWindowId !== null) {
+chrome.runtime.onConnect?.addListener((port) => {
+  if (port.name !== 'popup') return;
+  port.onDisconnect.addListener(() => {
+    const now = Date.now();
+    enqueue(async () => {
+      let lastFocused = null;
       try {
-        [tab] = await chrome.tabs.query({ windowId: focusedWindowId, active: true });
+        lastFocused = await chrome.windows.getLastFocused();
       } catch {
-        // The window may have closed before the query ran.
+        // All browser windows may be closed.
       }
-    }
-    if (tab?.id === undefined) {
-      return applyEvent({ type: 'FOCUS', windowId: focusedWindowId, now });
-    }
-    return applyEvent({
-      type: 'SEED',
-      windowId: focusedWindowId,
-      tabs: [{
-        tabId: tab.id,
-        windowId: focusedWindowId,
-        videoId: normalizeVideoId(tab.url),
-        active: true,
-      }],
-      now,
+      const windowId = await resolveFocusedWindow(lastFocused?.focused ? lastFocused.id : null);
+      return applyWindowFocus(windowId, now);
     });
   });
+});
+
+chrome.windows.onFocusChanged.addListener((windowId) => {
+  const now = Date.now();
+  const rawWindowId = windowId === chrome.windows.WINDOW_ID_NONE ? null : windowId;
+  return enqueue(async () => applyWindowFocus(await resolveFocusedWindow(rawWindowId), now));
 });
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
@@ -277,7 +384,7 @@ if (!bootstrapped) {
     }
     await applyEvent({
       type: 'SEED',
-      windowId: lastFocused && lastFocused.focused ? lastFocused.id : null,
+      windowId: await resolveFocusedWindow(lastFocused && lastFocused.focused ? lastFocused.id : null),
       tabs: tabs.map((tab) => ({
         tabId: tab.id,
         windowId: tab.windowId,

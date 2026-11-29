@@ -2,12 +2,13 @@
 // Time is supplied by the caller as `now` (epoch milliseconds).
 
 import { canonicalUrl, isValidVideoId } from './youtube.js';
-import { readDurations } from './timer.js';
+import { readDurations, WELCOME_DURATION_MS } from './timer.js';
 
 export { formatDuration } from './timer.js';
 
 export const STATE_VERSION = 1;
 export const MAX_TARGETS = 2;
+export const MAX_GOAL_LENGTH = 160;
 
 const int = (value) => (Number.isInteger(value) ? value : null);
 const finite = (value) => (Number.isFinite(value) ? value : null);
@@ -23,7 +24,22 @@ export function createState() {
     activeTabByWindow: {},
     settledMs: 0,
     awaySince: null,
+    welcome: null,
+    nudgeDismissed: false,
+    goal: null,
   };
+}
+
+function goalText(value) {
+  return typeof value === 'string' ? value.trim().slice(0, MAX_GOAL_LENGTH) : '';
+}
+
+function parseGoal(raw, status) {
+  const text = goalText(raw?.text);
+  if (!text) return null;
+  if (status === 'running') return { text, outcome: null };
+  if (['pending', 'done', 'carry'].includes(raw.outcome)) return { text, outcome: raw.outcome };
+  return null;
 }
 
 function parseTargets(raw) {
@@ -78,20 +94,29 @@ export function hydrate(raw) {
   if (!raw || typeof raw !== 'object' || raw.version !== STATE_VERSION) return createState();
   const settledMs = finite(raw.settledMs);
   const awaySince = finite(raw.awaySince);
+  const status = raw.status === 'running' ? 'running' : 'idle';
+  const away = status === 'running' && awaySince !== null;
+  const welcomeTabId = int(raw.welcome?.tabId);
+  const welcomeUntil = finite(raw.welcome?.until);
   return {
     version: STATE_VERSION,
-    status: raw.status === 'running' ? 'running' : 'idle',
+    status,
     targets: parseTargets(raw.targets),
     tabs: parseTabs(raw.tabs),
     focusedWindowId: int(raw.focusedWindowId),
     activeTabByWindow: parseActiveTabs(raw.activeTabByWindow),
     settledMs: settledMs !== null && settledMs >= 0 ? settledMs : 0,
-    awaySince: stateAwayIsValid(raw.status, awaySince) ? awaySince : null,
+    awaySince: away ? awaySince : null,
+    welcome: status === 'running' && !away && welcomeTabId !== null && welcomeUntil !== null
+      ? {
+        tabId: welcomeTabId,
+        until: welcomeUntil,
+        documentId: typeof raw.welcome.documentId === 'string' ? raw.welcome.documentId : null,
+      }
+      : null,
+    nudgeDismissed: away && raw.nudgeDismissed === true,
+    goal: parseGoal(raw.goal, status),
   };
-}
-
-function stateAwayIsValid(status, awaySince) {
-  return status === 'running' && awaySince !== null;
 }
 
 /** The selected target the user is currently watching, or null. */
@@ -111,15 +136,22 @@ export function onStudyTarget(state) {
  */
 function settle(state, now) {
   if (state.status !== 'running' || now === null) return state;
-  if (onStudyTarget(state)) {
-    if (state.awaySince === null) return state;
+  const target = onStudyTarget(state);
+  if (target) {
+    if (state.awaySince === null) {
+      return state.welcome && state.welcome.tabId !== target.tabId
+        ? { ...state, welcome: null }
+        : state;
+    }
     return {
       ...state,
       settledMs: state.settledMs + Math.max(0, now - state.awaySince),
       awaySince: null,
+      welcome: { tabId: target.tabId, until: now + WELCOME_DURATION_MS, documentId: null },
+      nudgeDismissed: false,
     };
   }
-  if (state.awaySince === null) return { ...state, awaySince: now };
+  if (state.awaySince === null) return { ...state, awaySince: now, welcome: null };
   return state;
 }
 
@@ -257,25 +289,43 @@ export function reduce(state, event) {
     }
 
     case 'START': {
+      if (state.status !== 'idle') return state;
+      const text = goalText(event.goal);
       const started = {
         ...state,
         status: 'running',
         targets: parseTargets(state.targets),
         settledMs: 0,
         awaySince: null,
+        welcome: null,
+        nudgeDismissed: false,
+        goal: text ? { text, outcome: null } : null,
       };
       return settle(started, now);
     }
 
     case 'END': {
+      if (state.status !== 'running') return state;
       const settled = settle(state, now);
       return {
         ...settled,
         status: 'idle',
         settledMs: 0,
         awaySince: null,
+        welcome: null,
+        nudgeDismissed: false,
+        goal: settled.goal ? { ...settled.goal, outcome: 'pending' } : null,
       };
     }
+
+    case 'SET_GOAL_OUTCOME':
+      if (state.goal?.outcome !== 'pending') return state;
+      if (event.outcome !== 'done' && event.outcome !== 'carry') return state;
+      return { ...state, goal: { ...state.goal, outcome: event.outcome } };
+
+    case 'DISMISS_NUDGE':
+      if (state.awaySince === null || state.awaySince !== event.awaySince || state.nudgeDismissed) return state;
+      return { ...state, nudgeDismissed: true };
 
     default:
       return state;
@@ -288,6 +338,7 @@ export function readTimer(state, active = onStudyTarget(state)) {
     onStudy: active !== null,
     awaySince: state.awaySince,
     settledMs: state.settledMs,
+    nudgeDismissed: state.nudgeDismissed,
   };
 }
 
@@ -310,5 +361,6 @@ export function derive(state, now) {
     onStudy: timer.onStudy,
     ...durations,
     targets,
+    goal: state.goal,
   };
 }

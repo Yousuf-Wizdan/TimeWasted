@@ -5,8 +5,10 @@ import {
   derive,
   formatDuration,
   hydrate,
+  readTimer,
   reduce,
 } from '../lib/model.js';
+import { nudgeIsDue, readNudgeDelay } from '../lib/timer.js';
 import { canonicalUrl } from '../lib/youtube.js';
 
 const ID = 'dQw4w9WgXcQ';
@@ -240,4 +242,40 @@ test('duration formatting counts whole seconds and does not cap minutes', () => 
   assert.equal(formatDuration(0), '00:00');
   assert.equal(formatDuration(65999), '01:05');
   assert.equal(formatDuration(7_200_000), '120:00');
+});
+
+test('ending a session keeps an optional goal for manual completion or carry-forward', () => {
+  const started = reduce(createState(), { type: 'START', goal: ' Study for 30 minutes ', now: 0 });
+  const reopened = derive(hydrate(started), 1000);
+  assert.deepEqual(reopened.goal, { text: 'Study for 30 minutes', outcome: null });
+
+  const ended = reduce(started, { type: 'END', now: 2000 });
+  assert.equal(derive(ended, 2000).status, 'idle');
+  assert.deepEqual(derive(ended, 2000).goal, { text: 'Study for 30 minutes', outcome: 'pending' });
+
+  for (const outcome of ['done', 'carry']) {
+    const resolved = reduce(ended, { type: 'SET_GOAL_OUTCOME', outcome });
+    assert.deepEqual(derive(hydrate(resolved), 2000).goal, { text: 'Study for 30 minutes', outcome });
+  }
+
+  const newSession = reduce(ended, { type: 'START', goal: '  ', now: 3000 });
+  assert.equal(derive(newSession, 3000).goal, null);
+});
+
+test('a return nudge becomes due at the configured time and dismissal ends with that departure', () => {
+  const away = reduce(watchingSession(), { type: 'FOCUS', windowId: null, now: 1000 });
+  const defaultDelay = readNudgeDelay(undefined);
+  assert.equal(nudgeIsDue(readTimer(away), 60_999, defaultDelay), false);
+  assert.equal(nudgeIsDue(readTimer(away), 61_000, defaultDelay), true);
+  assert.equal(nudgeIsDue(readTimer(away), 61_000, readNudgeDelay(120_000)), false);
+  assert.equal(nudgeIsDue(readTimer(away), 80_000, readNudgeDelay(0)), false);
+
+  const dismissed = reduce(away, { type: 'DISMISS_NUDGE', awaySince: 1000 });
+  assert.equal(nudgeIsDue(readTimer(hydrate(dismissed)), 80_000, defaultDelay), false);
+
+  const awayAgain = apply(dismissed, [
+    { type: 'FOCUS', windowId: WIN, now: 81_000 },
+    { type: 'FOCUS', windowId: null, now: 82_000 },
+  ]);
+  assert.equal(nudgeIsDue(readTimer(awayAgain), 142_000, defaultDelay), true);
 });

@@ -28,7 +28,7 @@ button {
   font: inherit;
 }
 
-button:focus-visible, input:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
@@ -119,6 +119,37 @@ h1 {
 }
 
 .setting input:disabled { opacity: 0.5; }
+
+.setting + .setting { margin-top: 8px; }
+
+.setting select, #goal-input {
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  padding: 5px 8px;
+}
+
+#goal-editor:not([hidden]), #goal-input {
+  display: block;
+}
+
+#goal-input {
+  width: 100%;
+  margin-top: 5px;
+  font-weight: normal;
+}
+
+#goal-text {
+  margin: 5px 0 8px;
+  overflow-wrap: anywhere;
+}
+
+#goal-outcomes:not([hidden]) {
+  display: flex;
+  gap: 8px;
+}
 
 main {
   padding: 0 16px 16px;
