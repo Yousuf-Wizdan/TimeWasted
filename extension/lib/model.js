@@ -2,7 +2,7 @@
 // Time is supplied by the caller as `now` (epoch milliseconds).
 
 import { canonicalUrl, isValidVideoId } from './youtube.js';
-import { readDurations, WELCOME_DURATION_MS } from './timer.js';
+import { readSessionDurations, WELCOME_DURATION_MS } from './timer.js';
 
 export { formatDuration } from './timer.js';
 
@@ -22,6 +22,7 @@ export function createState() {
     tabs: {},
     focusedWindowId: null,
     activeTabByWindow: {},
+    sessionStartedAt: null,
     settledMs: 0,
     awaySince: null,
     welcome: null,
@@ -105,6 +106,7 @@ export function hydrate(raw) {
     tabs: parseTabs(raw.tabs),
     focusedWindowId: int(raw.focusedWindowId),
     activeTabByWindow: parseActiveTabs(raw.activeTabByWindow),
+    sessionStartedAt: status === 'running' ? finite(raw.sessionStartedAt) : null,
     settledMs: settledMs !== null && settledMs >= 0 ? settledMs : 0,
     awaySince: away ? awaySince : null,
     welcome: status === 'running' && !away && welcomeTabId !== null && welcomeUntil !== null
@@ -136,6 +138,11 @@ export function onStudyTarget(state) {
  */
 function settle(state, now) {
   if (state.status !== 'running' || now === null) return state;
+  if (state.sessionStartedAt === null) {
+    // Older snapshots only recorded away time. Start counting study at this observation.
+    const openAwayMs = state.awaySince === null ? 0 : Math.max(0, now - state.awaySince);
+    state = { ...state, sessionStartedAt: now - state.settledMs - openAwayMs };
+  }
   const target = onStudyTarget(state);
   if (target) {
     if (state.awaySince === null) {
@@ -295,6 +302,7 @@ export function reduce(state, event) {
         ...state,
         status: 'running',
         targets: parseTargets(state.targets),
+        sessionStartedAt: now,
         settledMs: 0,
         awaySince: null,
         welcome: null,
@@ -310,6 +318,7 @@ export function reduce(state, event) {
       return {
         ...settled,
         status: 'idle',
+        sessionStartedAt: null,
         settledMs: 0,
         awaySince: null,
         welcome: null,
@@ -346,7 +355,7 @@ export function readTimer(state, active = onStudyTarget(state)) {
 export function derive(state, now) {
   const active = onStudyTarget(state);
   const timer = readTimer(state, active);
-  const durations = readDurations(timer, finite(now) ?? 0);
+  const durations = readSessionDurations({ ...timer, sessionStartedAt: state.sessionStartedAt }, finite(now) ?? 0);
 
   const targets = state.targets.map((target) => {
     const tab = state.tabs[target.tabId];

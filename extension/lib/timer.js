@@ -28,6 +28,14 @@ export function readDurations({ status, onStudy, awaySince, settledMs }, now) {
   return { awayMs, totalMs: settledMs + awayMs };
 }
 
+export function readSessionDurations(clock, now) {
+  const { awayMs, totalMs } = readDurations(clock, now);
+  const elapsedMs = now - (clock.sessionStartedAt ?? now);
+  const sessionTotalMs = clock.status === 'running' ? Math.max(elapsedMs, totalMs) : 0;
+  const studyMs = Math.max(0, sessionTotalMs - totalMs);
+  return { awayMs, totalMs, studyMs, sessionTotalMs };
+}
+
 export function formatDuration(ms) {
   const seconds = Math.floor(Math.max(0, ms) / 1000);
   const minutes = Math.floor(seconds / 60);

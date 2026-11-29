@@ -1,5 +1,5 @@
 import { MAX_GOAL_LENGTH } from '../lib/model.js';
-import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readDurations, readNudgeDelay } from '../lib/timer.js';
+import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readNudgeDelay, readSessionDurations } from '../lib/timer.js';
 
 const app = document.getElementById('app');
 const announcer = document.getElementById('announcer');
@@ -86,23 +86,27 @@ function renderVideos(list, className) {
   return ul;
 }
 
+function renderClock(label, id, className) {
+  const group = el('div', className);
+  const time = el('div', 'time', '00:00');
+  time.id = id;
+  time.setAttribute('role', 'timer');
+  time.setAttribute('aria-label', label);
+  group.append(el('div', 'sub', label), time);
+  return group;
+}
+
 function renderMeter() {
   const away = view.status === 'running' && !view.onStudy;
   const meter = el('div', `meter${away ? ' away' : ''}`);
   const status = el('div', 'caption', away ? 'Away from study' : 'On a study video');
   const clocks = el('div', 'clocks');
-  const current = el('div', 'time', '00:00');
-  current.id = 'current-time';
-  current.setAttribute('role', 'timer');
-  current.setAttribute('aria-label', 'Current time away');
-  const total = el('div', 'time', '00:00');
-  total.id = 'total-time';
-  const nowGroup = el('div');
-  nowGroup.append(el('div', 'sub', 'Away now'), current);
-  const totalGroup = el('div');
-  totalGroup.append(el('div', 'sub', 'Total away'), total);
-  clocks.append(nowGroup, totalGroup);
-  meter.append(status, clocks);
+  clocks.append(
+    renderClock('Study', 'study-time'),
+    renderClock('Total away', 'total-time'),
+    renderClock('Total', 'session-total-time')
+  );
+  meter.append(status, clocks, renderClock('Away now', 'current-time', 'away-now'));
   return meter;
 }
 
@@ -171,14 +175,12 @@ function render() {
 }
 
 function updateClock() {
-  if (!view) return;
-  const current = document.getElementById('current-time');
-  const total = document.getElementById('total-time');
-  if (!current || !total) return;
-
-  const { awayMs, totalMs } = readDurations(view, Date.now());
-  current.textContent = formatDuration(awayMs);
-  total.textContent = formatDuration(totalMs);
+  if (view?.status !== 'running') return;
+  const { awayMs, totalMs, studyMs, sessionTotalMs } = readSessionDurations(view, Date.now());
+  document.getElementById('study-time').textContent = formatDuration(studyMs);
+  document.getElementById('total-time').textContent = formatDuration(totalMs);
+  document.getElementById('session-total-time').textContent = formatDuration(sessionTotalMs);
+  document.getElementById('current-time').textContent = formatDuration(awayMs);
 }
 
 function renderGoal(next, previous) {
