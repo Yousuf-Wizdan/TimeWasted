@@ -1,8 +1,17 @@
-import { TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readDurations } from '../lib/timer.js';
+import { MAX_GOAL_LENGTH } from '../lib/model.js';
+import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readDurations, readNudgeDelay } from '../lib/timer.js';
 
 const app = document.getElementById('app');
 const announcer = document.getElementById('announcer');
 const floatingEnabled = document.getElementById('floating-enabled');
+const nudgeDelay = document.getElementById('nudge-delay');
+const goalEditor = document.getElementById('goal-editor');
+const goalInput = document.getElementById('goal-input');
+const goalSummary = document.getElementById('goal-summary');
+const goalCaption = document.getElementById('goal-caption');
+const goalText = document.getElementById('goal-text');
+const goalOutcomes = document.getElementById('goal-outcomes');
+goalInput.maxLength = MAX_GOAL_LENGTH;
 
 let view = null;
 let notice = '';
@@ -172,9 +181,28 @@ function updateClock() {
   total.textContent = formatDuration(totalMs);
 }
 
+function renderGoal(next, previous) {
+  const { goal, status } = next;
+  if (status === previous?.status &&
+      goal?.text === previous.goal?.text && goal?.outcome === previous.goal?.outcome) return;
+
+  const carriedText = goal?.outcome === 'carry' ? goal.text : '';
+  const previousCarriedText = previous?.goal?.outcome === 'carry' ? previous.goal.text : '';
+  if (status !== previous?.status || carriedText !== previousCarriedText) {
+    goalInput.value = carriedText;
+  }
+  goalEditor.hidden = status === 'running';
+  goalSummary.hidden = !goal || goal.outcome === 'carry';
+  goalOutcomes.hidden = goal?.outcome !== 'pending';
+  goalCaption.textContent = goal?.outcome === 'done' ? 'Goal completed' : 'Session goal';
+  goalText.textContent = goal?.text ?? '';
+}
+
 async function refresh() {
   try {
-    view = await send({ type: 'GET_VIEW' });
+    const next = await send({ type: 'GET_VIEW' });
+    renderGoal(next, view);
+    view = next;
     const nextView = JSON.stringify([view.status, view.onStudy, view.targets, view.candidates, notice]);
     if (nextView !== renderedView) {
       render();
@@ -223,7 +251,7 @@ app.addEventListener('click', async (event) => {
 
   if (button.id === 'start') {
     if (view.targets.length === 0) return;
-    await send({ type: 'START' });
+    await send({ type: 'START', goal: goalInput.value });
     notice = '';
     announce('Session started.');
     await refresh();
@@ -235,6 +263,7 @@ app.addEventListener('click', async (event) => {
     notice = '';
     announce('Session ended.');
     await refresh();
+    if (!goalOutcomes.hidden) goalOutcomes.querySelector('button').focus();
     return;
   }
 
@@ -254,17 +283,28 @@ app.addEventListener('click', async (event) => {
   }
 });
 
+goalOutcomes.addEventListener('click', async (event) => {
+  const outcome = event.target.closest('button')?.dataset.outcome;
+  if (!outcome) return;
+  await send({ type: 'SET_GOAL_OUTCOME', outcome });
+  await refresh();
+  announce(outcome === 'done' ? 'Goal completed.' : 'Goal carried forward to the next session.');
+  goalInput.focus();
+});
+
 function toTarget(item) {
   return { tabId: item.tabId, videoId: item.videoId, title: item.title };
 }
 
-async function loadFloatingSetting() {
+async function loadSettings() {
   try {
-    const settings = await chrome.storage.local.get(TIMER_ENABLED_KEY);
+    const settings = await chrome.storage.local.get([TIMER_ENABLED_KEY, NUDGE_DELAY_KEY]);
     floatingEnabled.checked = settings[TIMER_ENABLED_KEY] !== false;
     floatingEnabled.disabled = false;
+    nudgeDelay.value = String(readNudgeDelay(settings[NUDGE_DELAY_KEY]));
+    nudgeDelay.disabled = false;
   } catch {
-    announce('Could not load the floating timer setting.');
+    announce('Could not load the timer settings.');
   }
 }
 
@@ -273,8 +313,17 @@ floatingEnabled.addEventListener('change', async () => {
   try {
     await chrome.storage.local.set({ [TIMER_ENABLED_KEY]: enabled });
   } catch {
-    await loadFloatingSetting();
+    await loadSettings();
     announce('Could not save the floating timer setting.');
+  }
+});
+
+nudgeDelay.addEventListener('change', async () => {
+  try {
+    await chrome.storage.local.set({ [NUDGE_DELAY_KEY]: Number(nudgeDelay.value) });
+  } catch {
+    await loadSettings();
+    announce('Could not save the return nudge setting.');
   }
 });
 
@@ -283,7 +332,7 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   if (area === 'local' && TIMER_CHANGE_KEY in changes) refresh();
 });
 
-loadFloatingSetting();
+loadSettings();
 refresh();
 setInterval(updateClock, 250);
 setInterval(refresh, 1000);
