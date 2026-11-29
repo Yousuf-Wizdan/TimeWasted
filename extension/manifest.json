@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Study Zone",
   "version": "1.0.0",
-  "description": "Measures time away from one or two exact YouTube videos in your selected tabs, including time spent in other apps.",
+  "description": "Measures time away from one or two selected web pages in their original tabs, including time spent in other apps.",
   "minimum_chrome_version": "102",
   "background": {
     "service_worker": "service-worker.js",

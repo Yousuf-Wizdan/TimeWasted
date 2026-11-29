@@ -1,6 +1,7 @@
 // Pure domain model. No browser APIs, no clock, no side effects.
 // Time is supplied by the caller as `now` (epoch milliseconds).
 
+import { normalizeStudyUrl } from './study-url.js';
 import { canonicalUrl, isValidVideoId } from './youtube.js';
 import { readSessionDurations, WELCOME_DURATION_MS } from './timer.js';
 
@@ -18,7 +19,7 @@ export function createState() {
     version: STATE_VERSION,
     status: 'idle',
     targets: [],
-    // Current browser facts, keyed by tab id and normalized video id.
+    // Current browser facts, keyed by tab id.
     tabs: {},
     focusedWindowId: null,
     activeTabByWindow: {},
@@ -43,22 +44,27 @@ function parseGoal(raw, status) {
   return null;
 }
 
-function parseTargets(raw) {
+function storedStudyUrl(item) {
+  return normalizeStudyUrl(item.url) ??
+    (isValidVideoId(item.videoId) ? canonicalUrl(item.videoId) : null);
+}
+
+function parseTargets(raw, readUrl = (item) => normalizeStudyUrl(item.url)) {
   if (!Array.isArray(raw)) return [];
   const seen = new Set();
   const targets = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const tabId = int(item.tabId);
-    if (tabId === null || !isValidVideoId(item.videoId)) continue;
-    const key = `${tabId}:${item.videoId}`;
+    const url = readUrl(item);
+    if (tabId === null || !url) continue;
+    const key = `${tabId}:${url}`;
     if (seen.has(key)) continue;
     seen.add(key);
     targets.push({
       tabId,
-      videoId: item.videoId,
       title: typeof item.title === 'string' ? item.title : '',
-      url: canonicalUrl(item.videoId),
+      url,
     });
     if (targets.length === MAX_TARGETS) break;
   }
@@ -72,7 +78,7 @@ function parseTabs(raw) {
     const tabId = int(Number(key));
     if (tabId === null || !value || typeof value !== 'object') continue;
     tabs[tabId] = {
-      videoId: isValidVideoId(value.videoId) ? value.videoId : null,
+      url: storedStudyUrl(value),
       windowId: int(value.windowId),
     };
   }
@@ -102,7 +108,7 @@ export function hydrate(raw) {
   return {
     version: STATE_VERSION,
     status,
-    targets: parseTargets(raw.targets),
+    targets: parseTargets(raw.targets, storedStudyUrl),
     tabs: parseTabs(raw.tabs),
     focusedWindowId: int(raw.focusedWindowId),
     activeTabByWindow: parseActiveTabs(raw.activeTabByWindow),
@@ -121,15 +127,15 @@ export function hydrate(raw) {
   };
 }
 
-/** The selected target the user is currently watching, or null. */
+/** The selected target the user is currently using, or null. */
 export function onStudyTarget(state) {
   if (state.status !== 'running') return null;
   if (state.focusedWindowId === null) return null;
   const tabId = state.activeTabByWindow[state.focusedWindowId];
   if (tabId === undefined) return null;
   const tab = state.tabs[tabId];
-  if (!tab || !isValidVideoId(tab.videoId)) return null;
-  return state.targets.find((t) => t.tabId === tabId && t.videoId === tab.videoId) || null;
+  if (!tab?.url) return null;
+  return state.targets.find((t) => t.tabId === tabId && t.url === tab.url) || null;
 }
 
 /**
@@ -176,7 +182,7 @@ export function reduce(state, event) {
         if (tabId === null) continue;
         const windowId = int(obs.windowId);
         tabs[tabId] = {
-          videoId: isValidVideoId(obs.videoId) ? obs.videoId : null,
+          url: obs.url,
           windowId,
         };
         if (obs.active === true && windowId !== null) activeTabByWindow[windowId] = tabId;
@@ -201,15 +207,11 @@ export function reduce(state, event) {
       const windowId = int(event.windowId);
       if (tabId === null || windowId === null) return state;
       const tabs = { ...state.tabs };
-      const previous = tabs[tabId] || { videoId: null, windowId: null };
+      const previous = tabs[tabId] || { url: null, windowId: null };
       // The adapter reads the URL before announcing activation, so one event
       // carries both facts and cannot open a phantom away interval between them.
-      const videoId = Object.prototype.hasOwnProperty.call(event, 'videoId')
-        ? isValidVideoId(event.videoId)
-          ? event.videoId
-          : null
-        : previous.videoId;
-      tabs[tabId] = { videoId, windowId };
+      const url = Object.hasOwn(event, 'url') ? event.url : previous.url;
+      tabs[tabId] = { url, windowId };
       return settle(
         {
           ...state,
@@ -224,9 +226,9 @@ export function reduce(state, event) {
       const tabId = int(event.tabId);
       if (tabId === null) return state;
       const tabs = { ...state.tabs };
-      const previous = tabs[tabId] || { videoId: null, windowId: null };
+      const previous = tabs[tabId] || { url: null, windowId: null };
       tabs[tabId] = {
-        videoId: isValidVideoId(event.videoId) ? event.videoId : null,
+        url: event.url,
         windowId: int(event.windowId) ?? previous.windowId,
       };
       return settle({ ...state, tabs }, now);
@@ -359,8 +361,8 @@ export function derive(state, now) {
 
   const targets = state.targets.map((target) => {
     const tab = state.tabs[target.tabId];
-    const present = Boolean(tab && tab.videoId === target.videoId);
-    const watching = Boolean(active && active.tabId === target.tabId);
+    const present = Boolean(tab && tab.url === target.url);
+    const watching = active === target;
     const status = !tab ? 'closed' : !present ? 'moved' : watching ? 'watching' : 'background';
     return { ...target, status };
   });

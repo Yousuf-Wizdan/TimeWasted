@@ -432,7 +432,7 @@
     hud.notice.textContent = result?.ok ? '' : result?.reason === 'closed'
       ? 'Study tab closed. Open Study Zone in the toolbar to replace it.'
       : result?.reason === 'empty'
-        ? 'Open Study Zone in the toolbar to choose a study video.'
+        ? 'Open Study Zone in the toolbar to choose a study tab.'
         : 'Could not return. Try again.';
     if (!drag) place();
   }
