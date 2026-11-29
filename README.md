@@ -1,47 +1,57 @@
 # Study Zone
 
-A desktop Brave MV3 extension that measures time away from one or two exact YouTube videos you have open in selected tabs. Time in other apps counts as away. Returning to the exact selected tab and video settles the current away interval.
+Study Zone is a desktop Brave extension that tracks how much time you spend on one or two YouTube videos during a study session. It tracks the selected video in its specific tab and counts time in other tabs, other videos, or other apps as away time.
 
-## Install
+## Screenshots
 
-1. Open Brave on the desktop and go to `brave://extensions`.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and select the `extension` folder of this project.
-4. Optionally pin Study Zone to the toolbar with the puzzle-piece menu.
+| Set up a session | Track an active session |
+| :---: | :---: |
+| ![Study Zone popup with two selected YouTube videos, an optional goal, and the Start session button](docs/screenshots/session-setup.png) | ![Study Zone popup with an active goal, study and away timers, and the selected video marked Watching](docs/screenshots/active-session.png) |
 
-No build step, dependencies, or network access are needed.
+The screenshots show the installed extension in Chromium with sample video tabs.
 
-After updating an unpacked copy, click **Reload** on the Study Zone card in `brave://extensions`.
+## Install in Brave
 
-## Use
+Clone the repository or download and extract it from GitHub.
 
-1. Open one or two YouTube videos in Brave tabs.
-2. Click the Study Zone toolbar icon to open the settings popup. Pick up to two videos from **Other open YouTube videos**.
-3. Click **Start session**.
-4. Stay on either selected video to be "on study". Switching to another tab, navigating to a different video, or focusing another app starts one continuous away interval. The toolbar badge shows `AWAY` while away and `ON` while on study.
-5. Click **Return to study** to focus the selected tab and restore its video URL. If its tab was closed, choose a replacement from the open-video list.
-6. Click **End session** when done.
+```sh
+git clone https://github.com/Yousuf-Wizdan/TimeWasted.git
+```
 
-The same video survives timestamp changes, page reloads, and playback controls because the extension keys videos by their normalized YouTube ID. A full Brave restart ends the session.
+1. Open `brave://extensions` in desktop Brave.
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and select the [extension](extension/) folder inside the downloaded repository.
+4. Open **Study Zone** from the Extensions menu. Pin it to the toolbar if you want the session badge visible.
 
-### Floating timer
+The unpacked extension requires no build step or package installation. To load changes after updating the repository, click **Reload** on the Study Zone card.
 
-While you're away from study, the floating timer shows your current and total time away on the active web page. It disappears when you return to a selected video. Drag the **Study Zone** header to move it. You can also focus the header and use the arrow keys. The extension remembers its position across tabs and browser restarts.
+## Run a study session
 
-Open the toolbar popup and use **Show floating timer** to hide or restore it. The session keeps tracking time while the timer is hidden.
+1. Open the YouTube videos you want to study in Brave.
+2. Open **Study Zone**. Under **Other open YouTube videos**, click **Add** for one or two videos.
+3. Enter an optional **Session goal** and click **Start session**.
+4. Open the popup to see **Study**, **Total away**, **Total**, and **Away now**. The badge shows `ON` while a selected video is active in its original tab and `AWAY` while you are elsewhere.
+5. Click **Return to study** to focus the selected tab and restore the video if its address changed. If you closed the tab, select a replacement in the popup.
+6. Click **End session**. If you set a goal, choose **Mark done** or **Carry forward**.
 
-The floating timer requires an HTTP or HTTPS page where Brave grants Study Zone site access. The toolbar popup is available on built-in pages such as `brave://` settings and on the extension store. Full-screen video can cover the floating timer.
+Refreshing a selected video or changing its timestamp keeps it part of the session. Fully quitting Brave clears the current session.
+
+### Floating timer and return nudge
+
+With **Show floating timer** enabled, eligible web pages show your current and total away time while you are away. Drag the **Study Zone** header to move the timer, or focus the header and use the arrow keys. Use **Return to study nudge** to set how long the extension waits before prompting you to go back, or choose **Off**.
+
+The floating timer needs site access on an HTTP or HTTPS page. On built-in Brave pages, use the toolbar popup to check the session. Hiding the floating timer keeps the session running.
 
 ## Privacy
 
-The extension keeps selected video titles and URLs in `chrome.storage.session` for the current browser run. It injects a content script on HTTP and HTTPS pages, including YouTube, to show the floating timer. The content script receives session status and timing values. The visibility preference and position are stored in `chrome.storage.local`. The extension records no browsing history and sends no data outside the browser.
+Study Zone stores the current session, selected video titles and URLs, and the optional goal in browser session storage. It saves the floating timer position, visibility, and nudge delay in local extension storage. A content script runs on HTTP and HTTPS pages to display the floating timer. Study Zone records no browsing history and sends no data outside the browser.
 
-## Verify
+## Run the tests
 
-From the project root:
+From the repository root, run:
 
 ```sh
 node --test extension/test
 ```
 
-The tests cover URL normalization and the pure session model: continuous away intervals, settling on return, tab and window close, replacement targets, and session start/end.
+The tests cover YouTube URL normalization, session timing, return and replacement behavior, goals, and nudges.
