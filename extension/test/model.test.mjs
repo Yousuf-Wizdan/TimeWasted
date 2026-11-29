@@ -30,10 +30,10 @@ function watchingSession() {
     {
       type: 'SEED',
       windowId: WIN,
-      tabs: [{ tabId: TAB, windowId: WIN, videoId: ID, active: true }],
+      tabs: [{ tabId: TAB, windowId: WIN, url: canonicalUrl(ID), active: true }],
       now: 0,
     },
-    { type: 'SET_SELECTION', targets: [{ tabId: TAB, videoId: ID, title: 'Lecture 1' }] },
+    { type: 'SET_SELECTION', targets: [{ tabId: TAB, url: canonicalUrl(ID), title: 'Lecture 1' }] },
     { type: 'START', now: 0 },
   ]);
 }
@@ -85,7 +85,7 @@ test('returning to the exact tab and video settles the interval once', () => {
     events(
       { type: 'FOCUS', windowId: null, now: 1000 },
       { type: 'FOCUS', windowId: WIN, now: 3000 },
-      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 3500 }
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(ID), now: 3500 }
     )
   );
   const view = derive(state, 9000);
@@ -100,9 +100,9 @@ test('a different video in the same tab is away; the original video returns', ()
   const state = apply(
     watchingSession(),
     events(
-      { type: 'TAB_URL', tabId: TAB, videoId: OTHER, now: 1000 },
-      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 2000 },
-      { type: 'TAB_URL', tabId: TAB, videoId: ID, now: 2500 }
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(OTHER), now: 1000 },
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(ID), now: 2000 },
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(ID), now: 2500 }
     )
   );
   const view = derive(state, 5000);
@@ -115,8 +115,8 @@ test('activation that carries the selected video settles at the event time', () 
   const state = apply(
     watchingSession(),
     events(
-      { type: 'TAB_ACTIVATED', tabId: 99, windowId: WIN, videoId: null, now: 1000 },
-      { type: 'TAB_ACTIVATED', tabId: TAB, windowId: WIN, videoId: ID, now: 2000 }
+      { type: 'TAB_ACTIVATED', tabId: 99, windowId: WIN, url: null, now: 1000 },
+      { type: 'TAB_ACTIVATED', tabId: TAB, windowId: WIN, url: canonicalUrl(ID), now: 2000 }
     )
   );
   const view = derive(state, 5000);
@@ -128,8 +128,8 @@ test('a timestamp-only URL change keeps the same video on study', () => {
   const state = apply(
     watchingSession(),
     events(
-      { type: 'TAB_URL', tabId: TAB, videoId: ID, windowId: WIN, now: 1000 },
-      { type: 'TAB_URL', tabId: TAB, videoId: ID, windowId: WIN, now: 2000 }
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(ID), windowId: WIN, now: 1000 },
+      { type: 'TAB_URL', tabId: TAB, url: canonicalUrl(ID), windowId: WIN, now: 2000 }
     )
   );
   assert.equal(derive(state, 3000).totalMs, 0);
@@ -142,10 +142,10 @@ test('closing the last selected tab keeps counting until the target is replaced'
     events(
       { type: 'FOCUS', windowId: null, now: 1000 },
       { type: 'TAB_REMOVED', tabId: TAB, now: 1500 },
-      { type: 'TAB_URL', tabId: 9, videoId: REPLACEMENT, windowId: WIN, now: 3500 },
+      { type: 'TAB_URL', tabId: 9, url: canonicalUrl(REPLACEMENT), windowId: WIN, now: 3500 },
       {
         type: 'SET_SELECTION',
-        targets: [{ tabId: 9, videoId: REPLACEMENT, title: 'Replacement' }],
+        targets: [{ tabId: 9, url: canonicalUrl(REPLACEMENT), title: 'Replacement' }],
         now: 3500,
       }
     )
@@ -170,18 +170,18 @@ test('selection holds at most two distinct tab and video pairs', () => {
   const state = reduce(createState(), {
     type: 'SET_SELECTION',
     targets: [
-      { tabId: 1, videoId: ID, title: 'A' },
-      { tabId: 2, videoId: OTHER, title: 'B' },
-      { tabId: 3, videoId: REPLACEMENT, title: 'C' },
-      { tabId: 1, videoId: ID, title: 'A again' },
+      { tabId: 1, url: canonicalUrl(ID), title: 'A' },
+      { tabId: 2, url: canonicalUrl(OTHER), title: 'B' },
+      { tabId: 3, url: canonicalUrl(REPLACEMENT), title: 'C' },
+      { tabId: 1, url: canonicalUrl(ID), title: 'A again' },
     ],
   });
   assert.equal(state.targets.length, 2);
   assert.deepEqual(
-    state.targets.map((t) => [t.tabId, t.videoId]),
+    state.targets.map((t) => [t.tabId, t.url]),
     [
-      [1, ID],
-      [2, OTHER],
+      [1, canonicalUrl(ID)],
+      [2, canonicalUrl(OTHER)],
     ]
   );
 });
@@ -190,12 +190,12 @@ test('a second selected video in a background tab is reported as background', ()
   const state = apply(
     watchingSession(),
     events(
-      { type: 'TAB_URL', tabId: 8, videoId: OTHER, windowId: WIN, now: 100 },
+      { type: 'TAB_URL', tabId: 8, url: canonicalUrl(OTHER), windowId: WIN, now: 100 },
       {
         type: 'SET_SELECTION',
         targets: [
-          { tabId: TAB, videoId: ID, title: 'A' },
-          { tabId: 8, videoId: OTHER, title: 'B' },
+          { tabId: TAB, url: canonicalUrl(ID), title: 'A' },
+          { tabId: 8, url: canonicalUrl(OTHER), title: 'B' },
         ],
       }
     )
@@ -327,4 +327,41 @@ test('a return nudge becomes due at the configured time and dismissal ends with 
     { type: 'FOCUS', windowId: null, now: 82_000 },
   ]);
   assert.equal(nudgeIsDue(readTimer(awayAgain), 142_000, defaultDelay), true);
+});
+
+test('a web page counts only in its selected tab and at its selected URL', () => {
+  const url = 'https://example.test/notes?chapter=1#summary';
+  const moved = 'https://example.test/notes?chapter=2#summary';
+  const state = apply(createState(), events(
+    { type: 'SEED', windowId: WIN, tabs: [
+      { tabId: TAB, windowId: WIN, url, active: true },
+      { tabId: 99, windowId: WIN, url },
+    ], now: 0 },
+    { type: 'SET_SELECTION', targets: [{ tabId: TAB, url }, { tabId: 99, url: 'chrome://settings/' }], now: 0 },
+    { type: 'START', now: 0 }
+  ));
+  assert.equal(derive(state, 0).onStudy, true);
+  assert.equal(state.targets.length, 1);
+
+  const switched = reduce(state, { type: 'TAB_ACTIVATED', tabId: 99, windowId: WIN, url, now: 1000 });
+  assert.equal(derive(switched, 1000).onStudy, false);
+
+  const navigated = reduce(state, { type: 'TAB_URL', tabId: TAB, url: moved, now: 1000 });
+  assert.equal(derive(navigated, 1000).targets[0].status, 'moved');
+  const restored = reduce(navigated, { type: 'TAB_URL', tabId: TAB, url, now: 2500 });
+  assert.equal(derive(restored, 2500).onStudy, true);
+  assert.equal(restored.settledMs, 1500);
+});
+
+test('stored video IDs still identify the selected video after an extension update', () => {
+  const state = hydrate({
+    ...createState(),
+    status: 'running',
+    targets: [{ tabId: TAB, videoId: ID }],
+    tabs: { [TAB]: { windowId: WIN, videoId: ID } },
+    focusedWindowId: WIN,
+    activeTabByWindow: { [WIN]: TAB },
+  });
+  assert.equal(derive(state, 0).onStudy, true);
+  assert.equal(state.targets[0].url, canonicalUrl(ID));
 });

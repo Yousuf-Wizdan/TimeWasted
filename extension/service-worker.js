@@ -3,7 +3,7 @@
 
 import { createState, derive, hydrate, onStudyTarget, readTimer, reduce } from './lib/model.js';
 import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, nudgeIsDue, readNudgeDelay } from './lib/timer.js';
-import { canonicalUrl, normalizeVideoId } from './lib/youtube.js';
+import { normalizeStudyUrl } from './lib/study-url.js';
 
 const KEY = 'study-zone:session';
 const BADGE_AWAY = '#B0691B';
@@ -62,25 +62,23 @@ async function syncBadge(state) {
     title: away
       ? 'Study Zone: away from study'
       : view.status === 'running'
-        ? 'Study Zone: on a study video'
+        ? 'Study Zone: on a study tab'
         : 'Study Zone',
   });
 }
 
 async function listCandidates(state) {
   const tabs = await chrome.tabs.query({});
-  const selected = new Set(state.targets.map((t) => `${t.tabId}:${t.videoId}`));
+  const selected = new Set(state.targets.map((t) => `${t.tabId}:${t.url}`));
   const candidates = [];
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
-    const videoId = normalizeVideoId(tab.url);
-    if (!videoId || selected.has(`${tab.id}:${videoId}`)) continue;
+    const url = normalizeStudyUrl(tab.url);
+    if (!url || selected.has(`${tab.id}:${url}`)) continue;
     candidates.push({
       tabId: tab.id,
-      windowId: tab.windowId,
-      videoId,
-      title: tab.title || videoId,
-      url: canonicalUrl(videoId),
+      url,
+      title: tab.title || url,
     });
   }
   return candidates;
@@ -107,7 +105,7 @@ function getTimer(sender) {
     const timer = readTimer(state, active);
     const welcome = state.welcome;
     if (welcome && welcome.tabId === sender.tab?.id && welcome.until > Date.now() &&
-        active?.videoId === normalizeVideoId(sender.url) &&
+        active?.url === normalizeStudyUrl(sender.url) &&
         (!welcome.documentId || welcome.documentId === sender.documentId)) {
       if (!welcome.documentId && sender.documentId) {
         await save({ ...state, welcome: { ...welcome, documentId: sender.documentId } });
@@ -156,7 +154,7 @@ async function applyWindowFocus(windowId, now = Date.now()) {
     tabs: [{
       tabId: tab.id,
       windowId,
-      videoId: normalizeVideoId(tab.url),
+      url: normalizeStudyUrl(tab.url),
       active: true,
     }],
     now,
@@ -179,7 +177,7 @@ async function returnToStudy(state) {
   try {
     tab = await chrome.tabs.get(choice.tabId);
     const update = { active: true };
-    if (normalizeVideoId(tab.url) !== choice.videoId) update.url = choice.url;
+    if (normalizeStudyUrl(tab.url) !== choice.url) update.url = choice.url;
     activeTab = await chrome.tabs.update(tab.id, update);
   } catch {
     return { ok: false, reason: 'closed', target: choice };
@@ -198,7 +196,7 @@ async function returnToStudy(state) {
       tabs: [{
         tabId: activeTab.id,
         windowId: activeTab.windowId,
-        videoId: normalizeVideoId(activeTab.url),
+        url: normalizeStudyUrl(activeTab.url),
         active: true,
       }],
     });
@@ -229,8 +227,8 @@ function actFromTimer(message, sender) {
 
     const tab = await focusedSenderTab(sender);
     if (!tab) return { ok: false };
-    const videoId = normalizeVideoId(tab.url);
-    if (state.targets.some((target) => target.tabId === tab.id && target.videoId === videoId)) {
+    const url = normalizeStudyUrl(tab.url);
+    if (state.targets.some((target) => target.tabId === tab.id && target.url === url)) {
       return { ok: false };
     }
 
@@ -322,7 +320,7 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
       // Tab closed between the activation and the read; onRemoved will settle it.
       return applyEvent(event);
     }
-    return applyEvent({ ...event, videoId: normalizeVideoId(tab.url) });
+    return applyEvent({ ...event, url: normalizeStudyUrl(tab.url) });
   });
 });
 
@@ -333,7 +331,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await dispatch({
     type: 'TAB_URL',
     tabId,
-    videoId: normalizeVideoId(url),
+    url: normalizeStudyUrl(url),
     windowId: tab.windowId ?? null,
     now,
   });
@@ -351,22 +349,23 @@ chrome.windows.onRemoved.addListener((windowId) => {
   dispatch({ type: 'WINDOW_REMOVED', windowId, now: Date.now() });
 });
 
-// History-state changes (SPA navigation and YouTube's own in-page routing)
-// are not always reported by tabs.onUpdated.
-const YOUTUBE_FILTER = {
-  url: [{ hostContains: 'youtube.com' }, { hostContains: 'youtu.be' }],
-};
-for (const event of [chrome.webNavigation.onCommitted, chrome.webNavigation.onHistoryStateUpdated]) {
+// Same-document navigation is not always reported by tabs.onUpdated.
+const WEB_PAGES = { url: [{ schemes: ['http', 'https'] }] };
+for (const event of [
+  chrome.webNavigation.onCommitted,
+  chrome.webNavigation.onHistoryStateUpdated,
+  chrome.webNavigation.onReferenceFragmentUpdated,
+]) {
   event.addListener((details) => {
     if (details.frameId !== 0) return;
     dispatch({
       type: 'TAB_URL',
       tabId: details.tabId,
-      videoId: normalizeVideoId(details.url),
+      url: normalizeStudyUrl(details.url),
       windowId: null,
       now: Date.now(),
     });
-  }, YOUTUBE_FILTER);
+  }, WEB_PAGES);
 }
 
 // Seed current browser facts once per worker instance. Full browser restarts
@@ -389,7 +388,7 @@ if (!bootstrapped) {
       tabs: tabs.map((tab) => ({
         tabId: tab.id,
         windowId: tab.windowId,
-        videoId: normalizeVideoId(tab.url),
+        url: normalizeStudyUrl(tab.url),
         active: tab.active === true,
       })),
       now,

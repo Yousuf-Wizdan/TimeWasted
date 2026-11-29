@@ -18,12 +18,12 @@ function makeRunningState({ focusedWindowId, now = 1000, goal }) {
   let state = reduce(createState(), {
     type: 'SEED',
     windowId: focusedWindowId,
-    tabs: [{ tabId: 7, windowId: 1, videoId: VIDEO_ID, active: true }],
+    tabs: [{ tabId: 7, windowId: 1, url: DEFAULT_TAB.url, active: true }],
     now,
   });
   state = reduce(state, {
     type: 'SET_SELECTION',
-    targets: [{ tabId: 7, videoId: VIDEO_ID }],
+    targets: [{ tabId: 7, url: DEFAULT_TAB.url }],
     now,
   });
   return reduce(state, { type: 'START', now, goal });
@@ -104,7 +104,7 @@ before(async () => {
       onFocusChanged: { addListener: (listener) => { onFocusChanged = listener; } },
       onRemoved: noop,
     },
-    webNavigation: { onCommitted: noop, onHistoryStateUpdated: noop },
+    webNavigation: { onCommitted: noop, onHistoryStateUpdated: noop, onReferenceFragmentUpdated: noop },
   };
   await import('../service-worker.js');
   await send({ type: 'GET_VIEW' });
@@ -129,7 +129,7 @@ test('the popup can keep ticking between view refreshes while the overlay gets t
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   await onFocusChanged(1);
-  await send({ type: 'SET_SELECTION', targets: [{ tabId: DEFAULT_TAB.id, videoId: VIDEO_ID }] });
+  await send({ type: 'SET_SELECTION', targets: [{ tabId: DEFAULT_TAB.id, url: DEFAULT_TAB.url }] });
   await send({ type: 'START' });
 
   now = 3000;

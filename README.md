@@ -1,6 +1,6 @@
 # Study Zone
 
-Study Zone is a desktop Brave extension that tracks how much time you spend on one or two YouTube videos during a study session. It tracks the selected video in its specific tab and counts time in other tabs, other videos, or other apps as away time.
+Study Zone is a desktop Brave extension that tracks how much time you spend on one or two web pages during a study session. It tracks each selected page in its original tab and counts time in other tabs, on other pages, or in other apps as away time.
 
 ## Screenshots
 
@@ -27,11 +27,11 @@ The unpacked extension requires no build step or package installation. To load c
 
 ## Run a study session
 
-1. Open the YouTube videos you want to study in Brave.
-2. Open **Study Zone**. Under **Other open YouTube videos**, click **Add** for one or two videos.
+1. Open the web pages or YouTube videos you want to study in Brave.
+2. Open **Study Zone**. Under **Other open web tabs**, click **Add** for one or two tabs.
 3. Enter an optional **Session goal** and click **Start session**.
-4. Open the popup to see **Study**, **Total away**, **Total**, and **Away now**. The badge shows `ON` while a selected video is active in its original tab and `AWAY` while you are elsewhere.
-5. Click **Return to study** to focus the selected tab and restore the video if its address changed. If you closed the tab, select a replacement in the popup.
+4. Open the popup to see **Study**, **Total away**, **Total**, and **Away now**. The badge shows `ON` while a selected page is active in its original tab and `AWAY` while you are elsewhere.
+5. Click **Return to study** to focus the selected tab and restore the page if its address changed. If you closed the tab, select a replacement in the popup.
 6. Click **End session**. If you set a goal, choose **Mark done** or **Carry forward**.
 
 Refreshing a selected video or changing its timestamp keeps it part of the session. Fully quitting Brave clears the current session.
@@ -44,7 +44,7 @@ The floating timer needs site access on an HTTP or HTTPS page. On built-in Brave
 
 ## Privacy
 
-Study Zone stores the current session, selected video titles and URLs, and the optional goal in browser session storage. It saves the floating timer position, visibility, and nudge delay in local extension storage. A content script runs on HTTP and HTTPS pages to display the floating timer. Study Zone records no browsing history and sends no data outside the browser.
+Study Zone stores the current session, selected tab titles and URLs, and the optional goal in browser session storage. It saves the floating timer position, visibility, and nudge delay in local extension storage. A content script runs on HTTP and HTTPS pages to display the floating timer. Study Zone records no browsing history and sends no data outside the browser.
 
 ## Run the tests
 

@@ -34,7 +34,7 @@ function announce(text) {
 
 function statusLabel(status) {
   return {
-    watching: 'Watching',
+    watching: 'Active',
     background: 'Open in background',
     moved: 'Moved in tab',
     closed: 'Closed',
@@ -44,8 +44,8 @@ function statusLabel(status) {
 function makeSelectedRow(target, index) {
   const row = el('li', 'video');
   const body = el('div', 'body');
-  body.append(el('span', 'sub', `Study video ${index + 1}`));
-  const title = el('b', '', target.title || target.videoId);
+  body.append(el('span', 'sub', `Study tab ${index + 1}`));
+  const title = el('b', '', target.title || target.url);
   title.append(el('span', `badge${target.status === 'watching' ? '' : ' away'}`, statusLabel(target.status)));
   body.append(title, el('small', '', target.url));
 
@@ -53,7 +53,7 @@ function makeSelectedRow(target, index) {
   remove.type = 'button';
   remove.dataset.action = 'remove';
   remove.dataset.index = String(index);
-  remove.setAttribute('aria-label', `Remove study video ${index + 1}`);
+  remove.setAttribute('aria-label', `Remove study tab ${index + 1}`);
 
   row.append(body, remove);
   return row;
@@ -62,18 +62,17 @@ function makeSelectedRow(target, index) {
 function makeCandidateRow(candidate, replacing) {
   const row = el('li', 'video');
   const body = el('div', 'body');
-  body.append(el('span', 'sub', candidate.title ? 'Open YouTube video' : 'Open video'));
-  body.append(el('b', '', candidate.title || candidate.videoId), el('small', '', candidate.url));
+  body.append(el('b', '', candidate.title || candidate.url), el('small', '', candidate.url));
 
   const add = el('button', 'mini', replacing ? 'Replace closed' : 'Add');
   add.type = 'button';
   add.dataset.action = 'choose';
   add.dataset.tabId = String(candidate.tabId);
-  add.dataset.videoId = candidate.videoId;
+  add.dataset.url = candidate.url;
   add.dataset.title = candidate.title;
   add.setAttribute(
     'aria-label',
-    `${replacing ? 'Replace closed study video' : 'Add study video'}: ${candidate.title || candidate.videoId}`
+    `${replacing ? 'Replace closed study tab' : 'Add study tab'}: ${candidate.title || candidate.url}`
   );
 
   row.append(body, add);
@@ -99,7 +98,7 @@ function renderClock(label, id, className) {
 function renderMeter() {
   const away = view.status === 'running' && !view.onStudy;
   const meter = el('div', `meter${away ? ' away' : ''}`);
-  const status = el('div', 'caption', away ? 'Away from study' : 'On a study video');
+  const status = el('div', 'caption', away ? 'Away from study' : 'On a study tab');
   const clocks = el('div', 'clocks');
   clocks.append(
     renderClock('Study', 'study-time'),
@@ -142,14 +141,14 @@ function render() {
   const nodes = [];
 
   if (view.status === 'idle') {
-    nodes.push(el('p', 'hint', 'Pick one or two open YouTube videos, then start a session.'));
+    nodes.push(el('p', 'hint', 'Pick one or two open web tabs, then start a session.'));
   } else {
     nodes.push(renderMeter(), renderActions());
     if (notice) nodes.push(el('p', 'notice', notice));
   }
 
   const selected = view.targets.map(makeSelectedRow);
-  nodes.push(el('p', 'section-label', `Selected videos (${view.targets.length}/2)`));
+  nodes.push(el('p', 'section-label', `Study tabs (${view.targets.length}/2)`));
   nodes.push(renderVideos(selected, 'selected'));
 
   if (view.status === 'idle') {
@@ -159,7 +158,7 @@ function render() {
   const hasClosed = view.targets.some((t) => t.status === 'closed');
   const canAdd = view.targets.length < 2 || hasClosed;
   if (canAdd && view.candidates.length > 0) {
-    nodes.push(el('p', 'section-label', 'Other open YouTube videos'));
+    nodes.push(el('p', 'section-label', 'Other open web tabs'));
     nodes.push(
       renderVideos(
         view.candidates.map((candidate) => makeCandidateRow(candidate, hasClosed)),
@@ -167,7 +166,7 @@ function render() {
       )
     );
   } else if (canAdd && view.candidates.length === 0) {
-    nodes.push(el('p', 'hint', 'No other YouTube videos are open right now.'));
+    nodes.push(el('p', 'hint', 'No other web tabs are open right now.'));
   }
 
   app.replaceChildren(...nodes);
@@ -228,24 +227,24 @@ app.addEventListener('click', async (event) => {
   if (button.dataset.action === 'remove') {
     const index = Number(button.dataset.index);
     await setSelection(view.targets.filter((_, i) => i !== index).map(toTarget));
-    announce('Study video removed.');
+    announce('Study tab removed.');
     return;
   }
 
   if (button.dataset.action === 'choose') {
     const candidate = {
       tabId: Number(button.dataset.tabId),
-      videoId: button.dataset.videoId,
+      url: button.dataset.url,
       title: button.dataset.title,
     };
     const closedIndex = view.targets.findIndex((t) => t.status === 'closed');
     const targets = view.targets.map(toTarget);
     if (closedIndex >= 0) {
       targets[closedIndex] = candidate;
-      announce('Closed study video replaced.');
+      announce('Closed study tab replaced.');
     } else if (targets.length < 2) {
       targets.push(candidate);
-      announce('Study video added.');
+      announce('Study tab added.');
     }
     await setSelection(targets);
     return;
@@ -273,12 +272,12 @@ app.addEventListener('click', async (event) => {
     const result = await send({ type: 'RETURN' });
     if (result && result.ok) {
       notice = '';
-      announce('Returned to the study video.');
+      announce('Returned to the study tab.');
     } else {
       notice =
         result && result.reason === 'closed'
-          ? 'That tab was closed. Choose an open video below as a replacement.'
-          : 'No study video is available. Choose one below.';
+          ? 'That tab was closed. Choose an open tab below as a replacement.'
+          : 'No study tab is available. Choose one below.';
       announce(notice);
     }
     await refresh();
@@ -295,7 +294,7 @@ goalOutcomes.addEventListener('click', async (event) => {
 });
 
 function toTarget(item) {
-  return { tabId: item.tabId, videoId: item.videoId, title: item.title };
+  return { tabId: item.tabId, url: item.url, title: item.title };
 }
 
 async function loadSettings() {
