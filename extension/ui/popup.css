@@ -183,8 +183,8 @@ main {
 
 .clocks {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
   margin-top: 9px;
   border-top: 1px solid var(--border);
   padding-top: 9px;
@@ -192,8 +192,20 @@ main {
 
 .time {
   color: var(--accent);
-  font: bold 28px/1.15 var(--mono);
+  font: bold 24px/1.15 var(--mono);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.away-now {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.away-now .time {
+  font-size: 14px;
 }
 
 .sub {

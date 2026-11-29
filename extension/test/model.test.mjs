@@ -39,11 +39,13 @@ function watchingSession() {
 }
 
 test('a new session on the exact selected video starts with no time away', () => {
-  const view = derive(watchingSession(), 5000);
+  const view = derive(hydrate(watchingSession()), 5000);
   assert.equal(view.status, 'running');
   assert.equal(view.onStudy, true);
   assert.equal(view.awayMs, 0);
   assert.equal(view.totalMs, 0);
+  assert.equal(view.studyMs, 5000);
+  assert.equal(view.sessionTotalMs, 5000);
   assert.equal(view.targets[0].status, 'watching');
   assert.equal(view.targets[0].url, canonicalUrl(ID));
 });
@@ -54,6 +56,8 @@ test('time in another app opens one away interval at the moment focus is lost', 
   assert.equal(view.onStudy, false);
   assert.equal(view.awayMs, 1500);
   assert.equal(view.totalMs, 1500);
+  assert.equal(view.studyMs, 1000);
+  assert.equal(view.sessionTotalMs, 2500);
 });
 
 test('multiple away events do not restart or double-count the interval', () => {
@@ -88,6 +92,8 @@ test('returning to the exact tab and video settles the interval once', () => {
   assert.equal(view.onStudy, true);
   assert.equal(view.totalMs, 2000);
   assert.equal(view.awayMs, 0);
+  assert.equal(view.studyMs, 7000);
+  assert.equal(view.sessionTotalMs, 9000);
 });
 
 test('a different video in the same tab is away; the original video returns', () => {
@@ -216,11 +222,54 @@ test('ending a session resets totals and a new session starts fresh', () => {
       { type: 'END', now: 2000 }
     )
   );
-  assert.equal(derive(ended, 5000).status, 'idle');
-  assert.equal(derive(ended, 5000).totalMs, 0);
+  const idle = derive(ended, 5000);
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.totalMs, 0);
+  assert.equal(idle.studyMs, 0);
+  assert.equal(idle.sessionTotalMs, 0);
 
   const restarted = reduce(ended, { type: 'START', now: 3000 });
-  assert.equal(derive(restarted, 3500).totalMs, 500);
+  const view = derive(restarted, 3500);
+  assert.equal(view.totalMs, 500);
+  assert.equal(view.studyMs, 0);
+  assert.equal(view.sessionTotalMs, 500);
+});
+
+test('an older snapshot resumes counting study at its first observation', () => {
+  const raw = watchingSession();
+  delete raw.sessionStartedAt;
+  raw.settledMs = 1500;
+
+  const observed = reduce(hydrate(raw), { type: 'SEED', windowId: WIN, now: 8000 });
+  const firstView = derive(observed, 8000);
+  assert.equal(firstView.studyMs, 0);
+  assert.equal(firstView.sessionTotalMs, 1500);
+
+  const later = reduce(hydrate(observed), { type: 'SEED', windowId: WIN, now: 9000 });
+  const view = derive(later, 10_000);
+  assert.equal(view.totalMs, 1500);
+  assert.equal(view.studyMs, 2000);
+  assert.equal(view.sessionTotalMs, 3500);
+});
+
+test('an older snapshot preserves its open departure through the first return', () => {
+  const raw = reduce(watchingSession(), { type: 'FOCUS', windowId: null, now: 6000 });
+  delete raw.sessionStartedAt;
+  raw.settledMs = 1500;
+
+  const observed = reduce(hydrate(raw), { type: 'SEED', windowId: null, now: 8000 });
+  const away = derive(observed, 9000);
+  assert.equal(away.awayMs, 3000);
+  assert.equal(away.totalMs, 4500);
+  assert.equal(away.studyMs, 0);
+  assert.equal(away.sessionTotalMs, 4500);
+
+  const returned = reduce(hydrate(observed), { type: 'FOCUS', windowId: WIN, now: 10_000 });
+  const view = derive(returned, 12_000);
+  assert.equal(view.awayMs, 0);
+  assert.equal(view.totalMs, 5500);
+  assert.equal(view.studyMs, 2000);
+  assert.equal(view.sessionTotalMs, 7500);
 });
 
 test('stored snapshots are validated at the storage boundary', () => {

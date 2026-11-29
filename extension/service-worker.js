@@ -92,6 +92,7 @@ function getView() {
     const view = derive(state, Date.now());
     return {
       ...view,
+      sessionStartedAt: state.sessionStartedAt,
       awaySince: state.awaySince,
       settledMs: state.settledMs,
       candidates: await listCandidates(state),

@@ -1,7 +1,7 @@
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createState, reduce } from '../lib/model.js';
-import { NUDGE_DELAY_KEY } from '../lib/timer.js';
+import { NUDGE_DELAY_KEY, readSessionDurations } from '../lib/timer.js';
 
 const VIDEO_ID = 'M7lc1UVf-VE';
 const DEFAULT_TAB = {
@@ -123,6 +123,27 @@ beforeEach(async () => {
 
 after(() => {
   globalThis.chrome = previousChrome;
+});
+
+test('the popup can keep ticking between view refreshes while the overlay gets the away clock', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  await onFocusChanged(1);
+  await send({ type: 'SET_SELECTION', targets: [{ tabId: DEFAULT_TAB.id, videoId: VIDEO_ID }] });
+  await send({ type: 'START' });
+
+  now = 3000;
+  const study = await send({ type: 'GET_VIEW' });
+  assert.equal(study.studyMs, 2000);
+  assert.equal(readSessionDurations(study, 3500).studyMs, 2500);
+
+  await onFocusChanged(-1);
+  now = 5000;
+  const away = await send({ type: 'GET_VIEW' });
+  assert.deepEqual(readSessionDurations(away, 5500), {
+    awayMs: 2500, totalMs: 2500, studyMs: 2000, sessionTotalMs: 4500,
+  });
+  assert.equal('sessionStartedAt' in await send({ type: 'GET_TIMER' }, OVERLAY), false);
 });
 
 test('one return command settles away time without browser change events', async () => {
