@@ -7,9 +7,11 @@
     formatDuration, readDurations,
     NUDGE_DELAY_KEY, nudgeIsDue, readNudgeDelay,
   } = await import(chrome.runtime.getURL('lib/timer.js'));
+  const { DISTRACTION_DOMAINS_KEY } = await import(chrome.runtime.getURL('lib/distractions.js'));
 
   // Reloading the extension can leave its old panel in an open document.
   document.querySelector('study-zone-timer')?.remove();
+  document.querySelector('study-zone-pause')?.remove();
 
   const margin = 12;
   const waitingAfterMs = 120_000;
@@ -28,6 +30,81 @@
   let phase = 'hidden';
   let hud = null;
   let drag = null;
+  let pause = null;
+  let continued = null;
+  let checkDistractions = false;
+  let breakTimeout;
+
+  function hidePause() {
+    if (!pause) return;
+    pause.dialog.close();
+    pause.host.remove();
+    pause = null;
+  }
+
+  function showPause(session, pageUrl) {
+    if (pause?.host.isConnected && pause.session === session && pause.pageUrl === pageUrl) return;
+    hidePause();
+    const host = document.createElement('study-zone-pause');
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; color-scheme: dark; }
+        dialog {
+          box-sizing: border-box; width: min(420px, calc(100% - 32px)); padding: 28px;
+          border: 1px solid #536a73; background: #172126; color: #eef4ef;
+          font: 16px/1.5 system-ui, sans-serif;
+        }
+        dialog::backdrop { background: #10181c; }
+        h1 { font-size: 22px; margin: 0; }
+        p { margin: 12px 0 20px; }
+        footer { display: flex; flex-wrap: wrap; gap: 10px; }
+        button {
+          border: 1px solid #536a73; padding: 9px 12px; cursor: pointer;
+          background: #202c32; color: #eef4ef; font: inherit;
+        }
+        button[autofocus] { background: #9cf3ac; color: #102519; font-weight: 650; }
+        button:focus-visible { outline: 2px solid #9cf3ac; outline-offset: 3px; }
+        p[role="status"] { margin-bottom: 0; color: #ffd17d; }
+        p[role="status"]:empty { display: none; }
+      </style>
+      <dialog aria-labelledby="pause-heading">
+        <h1 id="pause-heading">Pause for a moment</h1>
+        <p>You’re in a study session. Return to your study tab or continue to this page.</p>
+        <footer>
+          <button type="button" autofocus>Back to study</button>
+          <button type="button">Continue anyway</button>
+        </footer>
+        <p role="status"></p>
+      </dialog>`;
+    const dialog = shadow.querySelector('dialog');
+    const [back, proceed] = shadow.querySelectorAll('button');
+    dialog.addEventListener('cancel', (event) => event.preventDefault());
+    back.addEventListener('click', async (event) => {
+      if (!event.isTrusted) return;
+      back.disabled = true;
+      try {
+        const result = await chrome.runtime.sendMessage({ type: 'RETURN_FROM_PAUSE', session, pageUrl });
+        if (!result?.ok) {
+          shadow.querySelector('[role="status"]').textContent = 'Open Study Zone in the toolbar to check your study tabs.';
+        }
+      } catch (error) {
+        reportError(error);
+      } finally {
+        back.disabled = false;
+        refresh();
+      }
+    });
+    proceed.addEventListener('click', (event) => {
+      if (!event.isTrusted) return;
+      continued = { session, pageUrl };
+      hidePause();
+      refresh();
+    });
+    pause = { host, dialog, session, pageUrl };
+    document.documentElement.append(host);
+    dialog.showModal();
+  }
 
   const moth = [
     '     y             y',
@@ -478,15 +555,35 @@
 
   async function refresh() {
     const id = ++requestId;
-    if (!enabled || document.visibilityState !== 'visible') {
+    const pageUrl = location.href;
+    if (continued?.pageUrl !== pageUrl) continued = null;
+    if (pause?.pageUrl !== pageUrl) hidePause();
+    clearTimeout(breakTimeout);
+    if ((!enabled && !checkDistractions) || document.visibilityState !== 'visible') {
       hide();
+      hidePause();
       return;
     }
     try {
-      const next = await chrome.runtime.sendMessage({ type: 'GET_TIMER' });
-      if (id !== requestId) return;
+      const next = await chrome.runtime.sendMessage({ type: 'GET_TIMER', pageUrl });
+      if (id !== requestId || pageUrl !== location.href) return;
       if (hud && next?.awaySince !== clock?.awaySince) hud.notice.textContent = '';
       clock = next;
+      if (next?.pauseSession != null && continued?.session !== next.pauseSession) {
+        hide();
+        showPause(next.pauseSession, pageUrl);
+        return;
+      }
+      hidePause();
+      if (clock?.breakEndsAt != null) {
+        hide();
+        breakTimeout = setTimeout(refresh, Math.max(0, clock.breakEndsAt - Date.now()));
+        return;
+      }
+      if (!enabled) {
+        hide();
+        return;
+      }
       if (clock?.status === 'running' && !clock.onStudy) {
         show('away');
         return;
@@ -504,22 +601,32 @@
       }
       hide();
     } catch (error) {
-      if (id === requestId) hide();
+      if (id === requestId) {
+        hide();
+        hidePause();
+      }
       reportError(error);
     }
   }
 
   document.addEventListener('visibilitychange', refresh);
+  window.addEventListener('pageshow', refresh);
+  window.addEventListener('popstate', refresh);
+  window.addEventListener('hashchange', refresh);
   window.addEventListener('resize', () => { if (!drag) place(); });
   reducedMotion.addEventListener('change', refresh);
 
   const settings = await chrome.storage.local.get([
-    TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_COMPACT_KEY, NUDGE_DELAY_KEY,
+    TIMER_ENABLED_KEY, TIMER_POSITION_KEY, TIMER_COMPACT_KEY, NUDGE_DELAY_KEY, DISTRACTION_DOMAINS_KEY,
   ]);
   enabled = settings[TIMER_ENABLED_KEY] !== false;
   position = validPosition(settings[TIMER_POSITION_KEY]);
   compact = settings[TIMER_COMPACT_KEY] === true;
   nudgeDelay = readNudgeDelay(settings[NUDGE_DELAY_KEY]);
+  checkDistractions = Boolean(settings[DISTRACTION_DOMAINS_KEY]?.length);
+  chrome.runtime.onMessage.addListener((message, sender) => {
+    if (sender.id === chrome.runtime.id && message.type === 'PAGE_CHANGED') refresh();
+  });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if (TIMER_POSITION_KEY in changes) {
@@ -532,7 +639,8 @@
     }
     if (TIMER_ENABLED_KEY in changes) enabled = changes[TIMER_ENABLED_KEY].newValue !== false;
     if (NUDGE_DELAY_KEY in changes) nudgeDelay = readNudgeDelay(changes[NUDGE_DELAY_KEY].newValue);
-    if (TIMER_ENABLED_KEY in changes || TIMER_CHANGE_KEY in changes) refresh();
+    if (DISTRACTION_DOMAINS_KEY in changes) checkDistractions = Boolean(changes[DISTRACTION_DOMAINS_KEY].newValue?.length);
+    if (TIMER_ENABLED_KEY in changes || TIMER_CHANGE_KEY in changes || DISTRACTION_DOMAINS_KEY in changes) refresh();
   });
   await refresh();
 })().catch(reportError);

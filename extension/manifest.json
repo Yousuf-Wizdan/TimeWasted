@@ -20,10 +20,10 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["lib/timer.js"],
+      "resources": ["lib/timer.js", "lib/distractions.js"],
       "matches": ["http://*/*", "https://*/*"]
     }
   ],
-  "permissions": ["storage", "tabs", "webNavigation", "scripting"],
+  "permissions": ["storage", "tabs", "webNavigation", "scripting", "alarms", "notifications"],
   "host_permissions": ["http://*/*", "https://*/*"]
 }

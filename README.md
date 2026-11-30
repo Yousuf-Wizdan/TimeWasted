@@ -42,9 +42,19 @@ With **Show floating timer** enabled, eligible web pages show your current and t
 
 The floating timer needs site access on an HTTP or HTTPS page. On built-in Brave pages, use the toolbar popup to check the session. Hiding the floating timer keeps the session running.
 
+Turn on **Desktop return nudge** to get one notification per away stretch when Brave loses focus for the selected delay. Click the notification to return to your study tab. Choose **Off** for the delay to disable both nudges.
+
+### Pause on distraction sites
+
+Open **Distraction sites** in the popup, enter one domain per line, and click **Save sites**. Each domain includes its subdomains. During a session, matching pages show a pause with **Back to study** and **Continue anyway**. Continuing lets you use that page for the current visit. Selected study pages in their original tabs and planned breaks are exempt. The pause also works with the floating timer hidden. The list starts empty.
+
+### Take a five-minute break
+
+Click **Take a 5-minute break** in the popup. The badge shows `BRK`, and the popup shows the countdown. Break time is excluded from the study, away, and session totals. Click **Resume study** to end the break early and return to a study tab. When the break expires, tracking resumes and Study Zone sends a desktop reminder. **End session** also ends a break.
+
 ## Privacy
 
-Study Zone stores the current session, selected tab titles and URLs, and the optional goal in browser session storage. It saves the floating timer position, visibility, and nudge delay in local extension storage. A content script runs on HTTP and HTTPS pages to display the floating timer. Study Zone records no browsing history and sends no data outside the browser.
+Study Zone stores the current session, selected tab titles and URLs, and the optional goal in browser session storage. It saves the distraction list, floating timer settings, and nudge settings in local extension storage. A content script runs on HTTP and HTTPS pages to display the floating timer and distraction pause. Study Zone records no browsing history and sends no data outside the browser.
 
 ## Run the tests
 
@@ -54,4 +64,4 @@ From the repository root, run:
 node --test extension/test
 ```
 
-The tests cover YouTube URL normalization, session timing, return and replacement behavior, goals, and nudges.
+The tests cover YouTube URL normalization, session and break timing, return and replacement behavior, goals, distraction matching, and nudges.

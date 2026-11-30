@@ -29,6 +29,25 @@
       <option value="300000">5 minutes</option>
     </select>
   </label>
+  <label class="setting">
+    <span>
+      <strong id="desktop-nudge-label">Desktop return nudge</strong>
+      <small id="desktop-nudge-help">Uses the return nudge delay when you switch apps</small>
+    </span>
+    <input id="desktop-nudge" type="checkbox" role="switch" aria-labelledby="desktop-nudge-label"
+      aria-describedby="desktop-nudge-help" disabled>
+  </label>
+  <details class="domains">
+    <summary>Distraction sites</summary>
+    <form id="distraction-form">
+      <label for="distraction-domains">Domains to pause during study</label>
+      <small id="distraction-help">One domain per line. Subdomains are included.</small>
+      <textarea id="distraction-domains" rows="3" placeholder="example.com" spellcheck="false"
+        aria-describedby="distraction-help" disabled></textarea>
+      <button id="save-domains" class="mini" type="submit" disabled>Save sites</button>
+      <p id="distraction-status" role="status"></p>
+    </form>
+  </details>
   <main aria-label="Study Zone session">
     <div id="goal-summary" hidden>
       <p id="goal-caption" class="section-label">Session goal</p>

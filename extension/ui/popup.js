@@ -1,10 +1,15 @@
 import { MAX_GOAL_LENGTH } from '../lib/model.js';
-import { NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readNudgeDelay, readSessionDurations } from '../lib/timer.js';
+import { DISTRACTION_DOMAINS_KEY, normalizeDomain, readDistractionDomains } from '../lib/distractions.js';
+import { DESKTOP_NUDGE_KEY, NUDGE_DELAY_KEY, TIMER_CHANGE_KEY, TIMER_ENABLED_KEY, formatDuration, readNudgeDelay, readSessionDurations } from '../lib/timer.js';
 
 const app = document.getElementById('app');
 const announcer = document.getElementById('announcer');
 const floatingEnabled = document.getElementById('floating-enabled');
 const nudgeDelay = document.getElementById('nudge-delay');
+const desktopNudge = document.getElementById('desktop-nudge');
+const domainsInput = document.getElementById('distraction-domains');
+const domainsStatus = document.getElementById('distraction-status');
+const saveDomains = document.getElementById('save-domains');
 const goalEditor = document.getElementById('goal-editor');
 const goalInput = document.getElementById('goal-input');
 const goalSummary = document.getElementById('goal-summary');
@@ -96,30 +101,40 @@ function renderClock(label, id, className) {
 }
 
 function renderMeter() {
-  const away = view.status === 'running' && !view.onStudy;
+  const onBreak = view.breakEndsAt !== null;
+  const away = !onBreak && !view.onStudy;
   const meter = el('div', `meter${away ? ' away' : ''}`);
-  const status = el('div', 'caption', away ? 'Away from study' : 'On a study tab');
+  const status = el('div', 'caption', onBreak ? 'On a break' : away ? 'Away from study' : 'On a study tab');
   const clocks = el('div', 'clocks');
   clocks.append(
     renderClock('Study', 'study-time'),
     renderClock('Total away', 'total-time'),
     renderClock('Total', 'session-total-time')
   );
-  meter.append(status, clocks, renderClock('Away now', 'current-time', 'away-now'));
+  meter.append(status, clocks, onBreak
+    ? renderClock('Break remaining', 'break-time', 'away-now')
+    : renderClock('Away now', 'current-time', 'away-now'));
   return meter;
 }
 
 function renderActions() {
   const actions = el('div', 'actions');
 
-  if (view.status === 'running' && !view.onStudy) {
-    const back = el('button', 'action', 'Return to study');
+  if (view.status === 'running' && (view.breakEndsAt !== null || !view.onStudy)) {
+    const onBreak = view.breakEndsAt !== null;
+    const back = el('button', 'action', onBreak ? 'Resume study' : 'Return to study');
     back.type = 'button';
-    back.id = 'return';
+    back.id = onBreak ? 'resume-study' : 'return';
     actions.append(back);
   }
 
   if (view.status === 'running') {
+    if (view.breakEndsAt === null) {
+      const startBreak = el('button', 'secondary', 'Take a 5-minute break');
+      startBreak.type = 'button';
+      startBreak.id = 'start-break';
+      actions.append(startBreak);
+    }
     const end = el('button', 'secondary', 'End session');
     end.type = 'button';
     end.id = 'end';
@@ -175,11 +190,17 @@ function render() {
 
 function updateClock() {
   if (view?.status !== 'running') return;
-  const { awayMs, totalMs, studyMs, sessionTotalMs } = readSessionDurations(view, Date.now());
+  const now = Date.now();
+  const { awayMs, totalMs, studyMs, sessionTotalMs } = readSessionDurations(view, now);
   document.getElementById('study-time').textContent = formatDuration(studyMs);
   document.getElementById('total-time').textContent = formatDuration(totalMs);
   document.getElementById('session-total-time').textContent = formatDuration(sessionTotalMs);
-  document.getElementById('current-time').textContent = formatDuration(awayMs);
+  const breakClock = document.getElementById('break-time');
+  if (breakClock) {
+    breakClock.textContent = formatDuration(Math.ceil((view.breakEndsAt - now) / 1000) * 1000);
+  } else {
+    document.getElementById('current-time').textContent = formatDuration(awayMs);
+  }
 }
 
 function renderGoal(next, previous) {
@@ -204,7 +225,7 @@ async function refresh() {
     const next = await send({ type: 'GET_VIEW' });
     renderGoal(next, view);
     view = next;
-    const nextView = JSON.stringify([view.status, view.onStudy, view.targets, view.candidates, notice]);
+    const nextView = JSON.stringify([view.status, view.onStudy, view.breakEndsAt, view.targets, view.candidates, notice]);
     if (nextView !== renderedView) {
       render();
       renderedView = nextView;
@@ -268,8 +289,16 @@ app.addEventListener('click', async (event) => {
     return;
   }
 
-  if (button.id === 'return') {
-    const result = await send({ type: 'RETURN' });
+  if (button.id === 'start-break') {
+    await send({ type: 'START_BREAK' });
+    notice = '';
+    announce('Break started.');
+    await refresh();
+    return;
+  }
+
+  if (button.id === 'return' || button.id === 'resume-study') {
+    const result = await send({ type: button.id === 'return' ? 'RETURN' : 'RESUME_STUDY' });
     if (result && result.ok) {
       notice = '';
       announce('Returned to the study tab.');
@@ -299,13 +328,19 @@ function toTarget(item) {
 
 async function loadSettings() {
   try {
-    const settings = await chrome.storage.local.get([TIMER_ENABLED_KEY, NUDGE_DELAY_KEY]);
+    const settings = await chrome.storage.local.get([
+      TIMER_ENABLED_KEY, NUDGE_DELAY_KEY, DESKTOP_NUDGE_KEY, DISTRACTION_DOMAINS_KEY,
+    ]);
     floatingEnabled.checked = settings[TIMER_ENABLED_KEY] !== false;
     floatingEnabled.disabled = false;
     nudgeDelay.value = String(readNudgeDelay(settings[NUDGE_DELAY_KEY]));
     nudgeDelay.disabled = false;
+    desktopNudge.checked = settings[DESKTOP_NUDGE_KEY] === true;
+    desktopNudge.disabled = false;
+    domainsInput.value = readDistractionDomains(settings[DISTRACTION_DOMAINS_KEY]).join('\n');
+    domainsInput.disabled = saveDomains.disabled = false;
   } catch {
-    announce('Could not load the timer settings.');
+    announce('Could not load settings.');
   }
 }
 
@@ -325,6 +360,33 @@ nudgeDelay.addEventListener('change', async () => {
   } catch {
     await loadSettings();
     announce('Could not save the return nudge setting.');
+  }
+});
+
+desktopNudge.addEventListener('change', async () => {
+  try {
+    await chrome.storage.local.set({ [DESKTOP_NUDGE_KEY]: desktopNudge.checked });
+  } catch {
+    desktopNudge.checked = !desktopNudge.checked;
+    announce('Could not save the desktop nudge setting.');
+  }
+});
+
+document.getElementById('distraction-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const names = domainsInput.value.split('\n').map((line) => line.trim()).filter(Boolean);
+  const invalid = names.find((name) => !normalizeDomain(name));
+  if (invalid) {
+    domainsStatus.textContent = `Enter a domain without a path or protocol for “${invalid}”.`;
+    return;
+  }
+  const domains = readDistractionDomains(names);
+  try {
+    await chrome.storage.local.set({ [DISTRACTION_DOMAINS_KEY]: domains });
+    domainsInput.value = domains.join('\n');
+    domainsStatus.textContent = domains.length ? 'Sites saved.' : 'Distraction list cleared.';
+  } catch {
+    domainsStatus.textContent = 'Could not save the distraction list.';
   }
 });
 

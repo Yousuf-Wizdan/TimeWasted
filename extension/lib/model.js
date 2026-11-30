@@ -3,7 +3,7 @@
 
 import { normalizeStudyUrl } from './study-url.js';
 import { canonicalUrl, isValidVideoId } from './youtube.js';
-import { readSessionDurations, WELCOME_DURATION_MS } from './timer.js';
+import { BREAK_DURATION_MS, readSessionDurations, WELCOME_DURATION_MS } from './timer.js';
 
 export { formatDuration } from './timer.js';
 
@@ -26,6 +26,10 @@ export function createState() {
     sessionStartedAt: null,
     settledMs: 0,
     awaySince: null,
+    appAwaySince: null,
+    desktopNudged: false,
+    breakEndsAt: null,
+    breakMs: 0,
     welcome: null,
     nudgeDismissed: false,
     goal: null,
@@ -115,6 +119,10 @@ export function hydrate(raw) {
     sessionStartedAt: status === 'running' ? finite(raw.sessionStartedAt) : null,
     settledMs: settledMs !== null && settledMs >= 0 ? settledMs : 0,
     awaySince: away ? awaySince : null,
+    appAwaySince: away && int(raw.focusedWindowId) === null ? finite(raw.appAwaySince) : null,
+    desktopNudged: away && raw.desktopNudged === true,
+    breakEndsAt: status === 'running' ? finite(raw.breakEndsAt) : null,
+    breakMs: status === 'running' ? Math.max(0, finite(raw.breakMs) ?? 0) : 0,
     welcome: status === 'running' && !away && welcomeTabId !== null && welcomeUntil !== null
       ? {
         tabId: welcomeTabId,
@@ -149,6 +157,7 @@ function settle(state, now) {
     const openAwayMs = state.awaySince === null ? 0 : Math.max(0, now - state.awaySince);
     state = { ...state, sessionStartedAt: now - state.settledMs - openAwayMs };
   }
+  if (state.breakEndsAt !== null) return state;
   const target = onStudyTarget(state);
   if (target) {
     if (state.awaySince === null) {
@@ -160,17 +169,30 @@ function settle(state, now) {
       ...state,
       settledMs: state.settledMs + Math.max(0, now - state.awaySince),
       awaySince: null,
+      appAwaySince: null,
+      desktopNudged: false,
       welcome: { tabId: target.tabId, until: now + WELCOME_DURATION_MS, documentId: null },
       nudgeDismissed: false,
     };
   }
-  if (state.awaySince === null) return { ...state, awaySince: now, welcome: null };
+  const appAwaySince = state.focusedWindowId === null ? state.appAwaySince ?? now : null;
+  if (state.awaySince === null || appAwaySince !== state.appAwaySince) {
+    return { ...state, awaySince: state.awaySince ?? now, appAwaySince, welcome: null };
+  }
   return state;
+}
+
+function finishBreak(state, now) {
+  const duration = Math.max(0, now - (state.breakEndsAt - BREAK_DURATION_MS));
+  return settle({ ...state, breakEndsAt: null, breakMs: state.breakMs + duration }, now);
 }
 
 export function reduce(state, event) {
   if (!event || typeof event.type !== 'string') return state;
   const now = finite(event.now);
+  if (now !== null && state.breakEndsAt !== null && now >= state.breakEndsAt) {
+    state = finishBreak(state, state.breakEndsAt);
+  }
 
   switch (event.type) {
     case 'SEED': {
@@ -323,11 +345,33 @@ export function reduce(state, event) {
         sessionStartedAt: null,
         settledMs: 0,
         awaySince: null,
+        appAwaySince: null,
+        desktopNudged: false,
+        breakEndsAt: null,
+        breakMs: 0,
         welcome: null,
         nudgeDismissed: false,
         goal: settled.goal ? { ...settled.goal, outcome: 'pending' } : null,
       };
     }
+
+    case 'START_BREAK': {
+      if (state.status !== 'running' || state.breakEndsAt !== null || now === null) return state;
+      const settled = settle(state, now);
+      return {
+        ...settled,
+        settledMs: settled.settledMs + (settled.awaySince === null ? 0 : Math.max(0, now - settled.awaySince)),
+        awaySince: null,
+        appAwaySince: null,
+        desktopNudged: false,
+        nudgeDismissed: false,
+        welcome: null,
+        breakEndsAt: now + BREAK_DURATION_MS,
+      };
+    }
+
+    case 'RESUME_STUDY':
+      return now !== null && state.breakEndsAt !== null ? finishBreak(state, now) : state;
 
     case 'SET_GOAL_OUTCOME':
       if (state.goal?.outcome !== 'pending') return state;
@@ -350,6 +394,7 @@ export function readTimer(state, active = onStudyTarget(state)) {
     awaySince: state.awaySince,
     settledMs: state.settledMs,
     nudgeDismissed: state.nudgeDismissed,
+    breakEndsAt: state.breakEndsAt,
   };
 }
 
@@ -357,7 +402,9 @@ export function readTimer(state, active = onStudyTarget(state)) {
 export function derive(state, now) {
   const active = onStudyTarget(state);
   const timer = readTimer(state, active);
-  const durations = readSessionDurations({ ...timer, sessionStartedAt: state.sessionStartedAt }, finite(now) ?? 0);
+  const durations = readSessionDurations({
+    ...timer, sessionStartedAt: state.sessionStartedAt, breakMs: state.breakMs,
+  }, finite(now) ?? 0);
 
   const targets = state.targets.map((target) => {
     const tab = state.tabs[target.tabId];
@@ -370,6 +417,7 @@ export function derive(state, now) {
   return {
     status: timer.status,
     onStudy: timer.onStudy,
+    breakEndsAt: timer.breakEndsAt !== null && timer.breakEndsAt > now ? timer.breakEndsAt : null,
     ...durations,
     targets,
     goal: state.goal,

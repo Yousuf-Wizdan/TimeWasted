@@ -8,7 +8,7 @@ import {
   readTimer,
   reduce,
 } from '../lib/model.js';
-import { nudgeIsDue, readNudgeDelay } from '../lib/timer.js';
+import { BREAK_DURATION_MS, nudgeIsDue, readNudgeDelay } from '../lib/timer.js';
 import { canonicalUrl } from '../lib/youtube.js';
 
 const ID = 'dQw4w9WgXcQ';
@@ -58,6 +58,36 @@ test('time in another app opens one away interval at the moment focus is lost', 
   assert.equal(view.totalMs, 1500);
   assert.equal(view.studyMs, 1000);
   assert.equal(view.sessionTotalMs, 2500);
+});
+
+test('an early resume keeps both sides of an away interval and excludes only time on break', () => {
+  const state = apply(watchingSession(), [
+    { type: 'FOCUS', windowId: null, now: 1000 },
+    { type: 'START_BREAK', now: 2000 },
+    { type: 'START_BREAK', now: 3000 },
+  ]);
+  const paused = derive(hydrate(state), 4000);
+  assert.equal(paused.breakEndsAt, 2000 + BREAK_DURATION_MS);
+  assert.deepEqual([paused.studyMs, paused.totalMs, paused.awayMs], [1000, 1000, 0]);
+
+  const resumed = reduce(state, { type: 'RESUME_STUDY', now: 5000 });
+  const after = derive(resumed, 8000);
+  assert.deepEqual([after.studyMs, after.totalMs, after.awayMs], [1000, 4000, 3000]);
+});
+
+test('a browser event after the deadline first accounts for the context at the deadline', () => {
+  const deadline = 2000 + BREAK_DURATION_MS;
+  const state = apply(watchingSession(), [
+    { type: 'START_BREAK', now: 2000 },
+    { type: 'FOCUS', windowId: null, now: 4000 },
+  ]);
+  const late = deadline + 5000;
+  const reading = derive(state, late);
+  assert.deepEqual([reading.breakEndsAt, reading.studyMs, reading.totalMs], [null, 2000, 5000]);
+
+  const returned = reduce(state, { type: 'FOCUS', windowId: WIN, now: late });
+  const after = derive(returned, late + 1000);
+  assert.deepEqual([after.breakEndsAt, after.studyMs, after.totalMs], [null, 3000, 5000]);
 });
 
 test('multiple away events do not restart or double-count the interval', () => {
